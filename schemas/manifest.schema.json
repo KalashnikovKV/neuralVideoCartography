@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://neural-video-cartography.dev/schemas/manifest.schema.json",
+  "title": "MapArtifactManifest",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "pipeline_version",
+    "created_at",
+    "source_video",
+    "units",
+    "up_axis",
+    "bounds",
+    "files",
+    "checksums",
+    "config"
+  ],
+  "properties": {
+    "schema_version": { "type": "string" },
+    "pipeline_version": { "type": "string" },
+    "created_at": { "type": "string", "format": "date-time" },
+    "source_video": { "type": "string" },
+    "units": { "const": "meters" },
+    "up_axis": { "const": "Y" },
+    "bounds": {
+      "type": "object",
+      "required": ["min", "max", "units", "up_axis"],
+      "properties": {
+        "min": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "max": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "units": { "const": "meters" },
+        "up_axis": { "const": "Y" }
+      }
+    },
+    "files": {
+      "type": "object",
+      "required": ["map", "collision", "bounds", "report"],
+      "properties": {
+        "map": { "const": "map.glb" },
+        "collision": { "const": "collision.glb" },
+        "bounds": { "const": "bounds.json" },
+        "report": { "const": "report.json" }
+      }
+    },
+    "checksums": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "config": { "type": "object" }
+  },
+  "additionalProperties": false
+}

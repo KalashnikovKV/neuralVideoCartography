@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neural-video-cartography"
+version = "0.1.0"
+description = "Video to simplified 3D game map pipeline"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [{ name = "neuralVideoCartography contributors" }]
+dependencies = [
+    "numpy>=1.26",
+    "pydantic>=2.7",
+    "trimesh>=4.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "ruff>=0.5",
+]
+full = [
+    "opencv-python-headless>=4.9",
+    "open3d>=0.18",
+]
+
+[project.scripts]
+nvc = "nvc.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

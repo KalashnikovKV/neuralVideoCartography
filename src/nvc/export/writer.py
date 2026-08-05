@@ -1,0 +1,139 @@
+import hashlib
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import trimesh
+
+from nvc._version import __version__
+from nvc.simplify.mesh import SimplifyResult
+from nvc.types.artifact import MapArtifact
+from nvc.types.config import PipelineInput
+from nvc.types.report import BuildReport, ReportStatus
+
+
+def export_artifact(
+    *,
+    output_dir: Path,
+    pipeline_input: PipelineInput,
+    simplify_result: SimplifyResult,
+    coverage: float,
+    frame_count: int,
+) -> MapArtifact:
+    """Write map artifact files to disk."""
+    output_dir = output_dir.expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    map_glb = output_dir / "map.glb"
+    collision_glb = output_dir / "collision.glb"
+    manifest_json = output_dir / "manifest.json"
+    bounds_json = output_dir / "bounds.json"
+    report_json = output_dir / "report.json"
+
+    simplify_result.visual_mesh.export(map_glb)
+    simplify_result.collision_mesh.export(collision_glb)
+
+    bounds = _bounds_from_mesh(simplify_result.visual_mesh)
+    bounds_json.write_text(json.dumps(bounds, indent=2), encoding="utf-8")
+
+    report = _build_report(
+        coverage=coverage,
+        frame_count=frame_count,
+        min_coverage=pipeline_input.config.min_coverage,
+        has_poses=pipeline_input.poses is not None,
+    )
+    report_json.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+    manifest = _build_manifest(
+        pipeline_input=pipeline_input,
+        files=[map_glb, collision_glb, bounds_json, report_json],
+        bounds=bounds,
+    )
+    manifest_json.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    return MapArtifact(
+        output_dir=output_dir,
+        map_glb=map_glb,
+        collision_glb=collision_glb,
+        manifest_json=manifest_json,
+        bounds_json=bounds_json,
+        report_json=report_json,
+        report=report,
+    )
+
+
+def _bounds_from_mesh(mesh: trimesh.Trimesh) -> dict:
+    min_bounds, max_bounds = mesh.bounds
+    return {
+        "min": [float(v) for v in min_bounds],
+        "max": [float(v) for v in max_bounds],
+        "units": "meters",
+        "up_axis": "Y",
+    }
+
+
+def _build_report(
+    *,
+    coverage: float,
+    frame_count: int,
+    min_coverage: float,
+    has_poses: bool,
+) -> BuildReport:
+    warnings: list[str] = []
+    errors: list[str] = []
+
+    if not has_poses:
+        warnings.append("No camera poses provided; reconstruction quality may be lower.")
+
+    if coverage < min_coverage:
+        errors.append(
+            f"Coverage {coverage:.2f} is below minimum threshold {min_coverage:.2f}."
+        )
+        status = ReportStatus.FAIL
+    elif warnings:
+        status = ReportStatus.WARNING
+    else:
+        status = ReportStatus.SUCCESS
+
+    return BuildReport(
+        status=status,
+        coverage=coverage,
+        frame_count=frame_count,
+        warnings=warnings,
+        errors=errors,
+        similarity_hint=None,
+    )
+
+
+def _build_manifest(
+    *,
+    pipeline_input: PipelineInput,
+    files: list[Path],
+    bounds: dict,
+) -> dict:
+    checksums = {path.name: _sha256(path) for path in files if path.exists()}
+    return {
+        "schema_version": "1.0.0",
+        "pipeline_version": __version__,
+        "created_at": datetime.now(tz=timezone.utc).isoformat(),
+        "source_video": str(pipeline_input.video),
+        "units": "meters",
+        "up_axis": "Y",
+        "bounds": bounds,
+        "files": {
+            "map": "map.glb",
+            "collision": "collision.glb",
+            "bounds": "bounds.json",
+            "report": "report.json",
+        },
+        "checksums": checksums,
+        "config": pipeline_input.config.model_dump(),
+    }
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(8192), b""):
+            digest.update(chunk)
+    return digest.hexdigest()

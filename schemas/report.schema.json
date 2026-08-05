@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://neural-video-cartography.dev/schemas/report.schema.json",
+  "title": "BuildReport",
+  "type": "object",
+  "required": ["status", "coverage", "frame_count", "warnings", "errors"],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["success", "warning", "fail"]
+    },
+    "coverage": { "type": "number", "minimum": 0, "maximum": 1 },
+    "frame_count": { "type": "integer", "minimum": 0 },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "errors": { "type": "array", "items": { "type": "string" } },
+    "similarity_hint": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 1
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,6 @@
+# Pipeline config example (not yet loaded by CLI; for reference)
+
+max_triangles: 50000
+collision_triangle_ratio: 0.25
+min_coverage: 0.5
+keyframe_interval_sec: 0.5

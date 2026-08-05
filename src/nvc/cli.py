@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from nvc._version import __version__
+from nvc.pipeline import build_map
+from nvc.types.config import PipelineConfig
+from nvc.types.report import ReportStatus
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "build":
+        return _cmd_build(args)
+    if args.command == "validate":
+        return _cmd_validate(args)
+
+    parser.print_help()
+    return 1
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="nvc",
+        description="neuralVideoCartography — video to game map",
+    )
+    parser.add_argument("--version", action="version", version=f"nvc {__version__}")
+
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    build = subparsers.add_parser("build", help="Build a map artifact from video")
+    build.add_argument("video", type=Path, help="Input video file")
+    build.add_argument("--out", type=Path, required=True, help="Output directory")
+    build.add_argument("--poses", type=Path, default=None, help="Optional poses JSON")
+    build.add_argument("--metadata", type=Path, default=None, help="Optional metadata JSON")
+    build.add_argument("--max-triangles", type=int, default=50_000)
+    build.add_argument("--min-coverage", type=float, default=0.5)
+
+    validate = subparsers.add_parser("validate", help="Validate an existing map artifact")
+    validate.add_argument("artifact_dir", type=Path, help="Directory with manifest.json")
+
+    return parser
+
+
+def _cmd_build(args: argparse.Namespace) -> int:
+    config = PipelineConfig(
+        max_triangles=args.max_triangles,
+        min_coverage=args.min_coverage,
+    )
+
+    try:
+        artifact = build_map(
+            video=args.video,
+            output_dir=args.out,
+            poses=args.poses,
+            metadata=args.metadata,
+            config=config,
+        )
+    except FileNotFoundError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"artifact written to {artifact.output_dir}")
+    print(f"status: {artifact.report.status.value}")
+
+    if artifact.report.status == ReportStatus.FAIL:
+        for error in artifact.report.errors:
+            print(f"  error: {error}", file=sys.stderr)
+        return 2
+
+    return 0
+
+
+def _cmd_validate(args: argparse.Namespace) -> int:
+    artifact_dir = args.artifact_dir.expanduser().resolve()
+    manifest_path = artifact_dir / "manifest.json"
+    report_path = artifact_dir / "report.json"
+
+    if not manifest_path.is_file() or not report_path.is_file():
+        print("error: artifact_dir must contain manifest.json and report.json", file=sys.stderr)
+        return 1
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+
+    required_files = manifest.get("files", {}).values()
+    missing = [name for name in required_files if not (artifact_dir / name).is_file()]
+    if missing:
+        print(f"error: missing files: {', '.join(missing)}", file=sys.stderr)
+        return 1
+
+    print(f"artifact valid (status={report.get('status')})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

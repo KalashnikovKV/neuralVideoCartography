@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Artifacts
+map_artifact/
+*.glb
+examples/sample_run/output/
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
