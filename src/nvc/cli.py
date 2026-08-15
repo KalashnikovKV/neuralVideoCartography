@@ -7,6 +7,7 @@ from pathlib import Path
 
 from nvc._version import __version__
 from nvc.pipeline import build_map
+from nvc.reconstruct.poses import PoseValidationError, PosesRequiredError
 from nvc.types.config import PipelineConfig
 from nvc.types.report import ReportStatus
 
@@ -36,10 +37,26 @@ def _build_parser() -> argparse.ArgumentParser:
     build = subparsers.add_parser("build", help="Build a map artifact from video")
     build.add_argument("video", type=Path, help="Input video file")
     build.add_argument("--out", type=Path, required=True, help="Output directory")
-    build.add_argument("--poses", type=Path, default=None, help="Optional poses JSON")
+    build.add_argument("--poses", type=Path, required=True, help="Camera poses JSON (ARKit/ARCore)")
     build.add_argument("--metadata", type=Path, default=None, help="Optional metadata JSON")
     build.add_argument("--max-triangles", type=int, default=50_000)
     build.add_argument("--min-coverage", type=float, default=0.5)
+    build.add_argument("--max-keyframes", type=int, default=12)
+    build.add_argument("--depth-near", type=float, default=None, help="Near depth cutoff in meters")
+    build.add_argument("--depth-far", type=float, default=None, help="Far depth cutoff in meters")
+    build.add_argument("--voxel-size", type=float, default=None, help="Mesh voxel size in meters")
+    build.add_argument(
+        "--no-metric-depth",
+        action="store_true",
+        help="Ignore LiDAR depth from the capture and estimate depth from video",
+    )
+    build.add_argument(
+        "--depth-confidence-min",
+        type=int,
+        choices=(0, 1, 2),
+        default=None,
+        help="Minimum LiDAR confidence to keep a sample (0=low, 1=medium, 2=high)",
+    )
 
     validate = subparsers.add_parser("validate", help="Validate an existing map artifact")
     validate.add_argument("artifact_dir", type=Path, help="Directory with manifest.json")
@@ -48,12 +65,25 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
-    config = PipelineConfig(
-        max_triangles=args.max_triangles,
-        min_coverage=args.min_coverage,
-    )
+    config_kwargs: dict[str, float | int | bool] = {
+        "max_triangles": args.max_triangles,
+        "min_coverage": args.min_coverage,
+        "max_keyframes": args.max_keyframes,
+    }
+    if args.depth_near is not None:
+        config_kwargs["depth_near_m"] = args.depth_near
+    if args.depth_far is not None:
+        config_kwargs["depth_far_m"] = args.depth_far
+    if args.voxel_size is not None:
+        config_kwargs["voxel_size"] = args.voxel_size
+    if args.no_metric_depth:
+        config_kwargs["use_metric_depth"] = False
+    if args.depth_confidence_min is not None:
+        config_kwargs["depth_confidence_min"] = args.depth_confidence_min
+    config = PipelineConfig(**config_kwargs)
 
     try:
+        print("building map...", flush=True)
         artifact = build_map(
             video=args.video,
             output_dir=args.out,
@@ -64,8 +94,12 @@ def _cmd_build(args: argparse.Namespace) -> int:
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    except (PosesRequiredError, PoseValidationError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     print(f"artifact written to {artifact.output_dir}")
+    print(f"method: {json.loads(artifact.manifest_json.read_text())['reconstruction_method']}")
     print(f"status: {artifact.report.status.value}")
 
     if artifact.report.status == ReportStatus.FAIL:

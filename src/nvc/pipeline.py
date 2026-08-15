@@ -3,6 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from nvc.export.writer import export_artifact
+from nvc.ingest.frames import extract_keyframes
+from nvc.ingest.metadata import (
+    load_capture_metadata,
+    resolve_depth_index_path,
+    tune_config_for_capture,
+)
 from nvc.ingest.video import ingest_video
 from nvc.reconstruct.pipeline import reconstruct_geometry
 from nvc.simplify.mesh import simplify_mesh
@@ -19,15 +25,36 @@ def build_map(
     config: PipelineConfig | None = None,
 ) -> MapArtifact:
     """Transform a video file into a game-ready map artifact."""
+    base_config = config or PipelineConfig()
+    capture_metadata = load_capture_metadata(metadata)
+    tuned_config, tuning_notes = tune_config_for_capture(
+        base_config,
+        metadata=capture_metadata,
+        poses_path=poses,
+    )
+    for note in tuning_notes:
+        print(f"auto-tune: {note}", flush=True)
+
     pipeline_input = PipelineInput(
         video=Path(video),
         poses=Path(poses) if poses is not None else None,
         metadata=Path(metadata) if metadata is not None else None,
-        config=config or PipelineConfig(),
+        config=tuned_config,
     )
 
+    depth_index_path = resolve_depth_index_path(metadata, capture_metadata)
+    if depth_index_path is not None:
+        print(f"device depth: {depth_index_path}", flush=True)
+
     ingest = ingest_video(pipeline_input)
-    reconstructed = reconstruct_geometry(ingest, pipeline_input.config)
+    frames = extract_keyframes(ingest.video_path, pipeline_input.config)
+    reconstructed = reconstruct_geometry(
+        ingest,
+        pipeline_input.config,
+        frames=frames,
+        poses_path=pipeline_input.poses,
+        depth_index_path=depth_index_path,
+    )
     simplified = simplify_mesh(reconstructed.mesh, pipeline_input.config)
 
     return export_artifact(
@@ -36,4 +63,6 @@ def build_map(
         simplify_result=simplified,
         coverage=reconstructed.coverage,
         frame_count=ingest.frame_count,
+        reconstruction_method=reconstructed.method,
+        reconstruction_warnings=reconstructed.warnings,
     )

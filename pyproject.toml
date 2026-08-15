@@ -24,6 +24,12 @@ dev = [
 full = [
     "opencv-python-headless>=4.9",
     "open3d>=0.18",
+    "scikit-image>=0.22",
+    "torch>=2.0",
+    "torchvision>=0.15",
+    "transformers>=4.40",
+    "accelerate>=0.30",
+    "pillow>=10.0",
 ]
 
 [project.scripts]

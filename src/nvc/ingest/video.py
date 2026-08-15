@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from nvc.ingest.frames import extract_keyframes
 from nvc.types.config import PipelineConfig, PipelineInput
 
 
@@ -9,6 +10,8 @@ class IngestResult:
     video_path: Path
     frame_count: int
     duration_sec: float
+    fps: float
+    total_frame_count: int
     has_poses: bool
     has_metadata: bool
 
@@ -28,21 +31,41 @@ def ingest_video(pipeline_input: PipelineInput) -> IngestResult:
         msg = f"Metadata file not found: {pipeline_input.metadata}"
         raise FileNotFoundError(msg)
 
-    # Placeholder until frame extraction is implemented (opencv).
-    duration_sec, frame_count = _estimate_video_stats(video_path, pipeline_input.config)
+    batch = extract_keyframes(video_path, pipeline_input.config)
+    if batch is not None:
+        return IngestResult(
+            video_path=video_path,
+            frame_count=len(batch.frames),
+            duration_sec=batch.duration_sec,
+            fps=batch.fps,
+            total_frame_count=batch.total_frame_count,
+            has_poses=pipeline_input.poses is not None,
+            has_metadata=pipeline_input.metadata is not None,
+        )
 
+    duration_sec, frame_count, fps, total_frame_count = _estimate_video_stats(
+        video_path,
+        pipeline_input.config,
+    )
     return IngestResult(
         video_path=video_path,
         frame_count=frame_count,
         duration_sec=duration_sec,
+        fps=fps,
+        total_frame_count=total_frame_count,
         has_poses=pipeline_input.poses is not None,
         has_metadata=pipeline_input.metadata is not None,
     )
 
 
-def _estimate_video_stats(video_path: Path, config: PipelineConfig) -> tuple[float, int]:
-    """Rough duration estimate from file size until proper demuxing is added."""
+def _estimate_video_stats(
+    video_path: Path,
+    config: PipelineConfig,
+) -> tuple[float, int, float, int]:
+    """Fallback when OpenCV cannot read the video."""
     size_mb = video_path.stat().st_size / (1024 * 1024)
     duration_sec = max(size_mb * 0.5, 1.0)
+    fps = 30.0
     frame_count = max(int(duration_sec / config.keyframe_interval_sec), 1)
-    return duration_sec, frame_count
+    total_frame_count = int(duration_sec * fps)
+    return duration_sec, frame_count, fps, total_frame_count

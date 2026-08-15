@@ -4,40 +4,38 @@ Python-пакет: **video → игровая 3D-карта**.
 
 Принимает видео, возвращает упрощённый mesh (GLB), collision, manifest и report. Capture UX, игровая логика и Unity-интеграция — вне scope этого репозитория.
 
-Подробнее: [docs/VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md)
+Подробнее: [docs/VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md) · [docs/IMPLEMENTATION_SUMMARY.md](docs/IMPLEMENTATION_SUMMARY.md) · [docs/MOBILE_APP_REQUIREMENTS.md](docs/MOBILE_APP_REQUIREMENTS.md)
 
 ## Установка
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[full,dev]"
 ```
 
-> На macOS команда `python` часто отсутствует — используйте `python3`.
+> **Реальная реконструкция** требует `[full]` (OpenCV, Open3D, PyTorch, Transformers).  
+> Depth: **Depth Anything V2 Small** (Hugging Face), с MPS на Mac.
 
 ## Использование
 
 ### CLI
 
-Подставьте **реальный путь** к видеофайлу вместо примера:
+**Обязательно:** `video` + `poses.json` (ARKit на iOS или ARCore на Android).
 
 ```bash
-# пример: видео с телефона
-nvc build ~/Movies/room_scan.mp4 --out ./map_artifact
-
-# или положите файл в проект
-nvc build ./my_video.mp4 --out ./map_artifact
-
+nvc build ~/Downloads/scan.mp4 --poses ~/Downloads/poses.json --out ./map_artifact
 nvc validate ./map_artifact
 ```
+
+Формат poses: [schemas/poses.schema.json](schemas/poses.schema.json), пример: [examples/sample_run/poses.example.json](examples/sample_run/poses.example.json).
 
 ### Python API
 
 ```python
 from nvc import build_map
 
-artifact = build_map("video.mp4", "map_artifact")
+artifact = build_map("video.mp4", "map_artifact", poses="poses.json")
 print(artifact.report.status)
 ```
 
@@ -56,7 +54,9 @@ src/nvc/
 
 ## Статус
 
-Текущая версия — **каркас pipeline** с placeholder-геометрией. Реальная реконструкция из video (depth fusion) — следующий этап.
+Pipeline: **video → keyframes → Depth Anything V2 → point cloud fusion → Poisson mesh → GLB**.
+
+Без `[full]` или при ошибке реконструкции — fallback на placeholder-комнату.
 
 ## Тесты
 

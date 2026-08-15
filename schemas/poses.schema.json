@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://neural-video-cartography.dev/schemas/poses.schema.json",
+  "title": "CameraPoses",
+  "type": "object",
+  "required": ["schema_version", "coordinate_system", "frames"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "coordinate_system": {
+      "type": "object",
+      "required": ["up_axis", "units", "convention"],
+      "properties": {
+        "up_axis": { "const": "Y" },
+        "units": { "const": "meters" },
+        "convention": { "const": "camera_to_world" }
+      }
+    },
+    "source": {
+      "type": "string",
+      "enum": ["arkit", "arcore", "unknown"]
+    },
+    "frames": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["timestamp_sec", "transform"],
+        "properties": {
+          "timestamp_sec": { "type": "number", "minimum": 0 },
+          "transform": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "items": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": { "type": "number" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

@@ -2,6 +2,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 import trimesh
 
@@ -19,6 +20,8 @@ def export_artifact(
     simplify_result: SimplifyResult,
     coverage: float,
     frame_count: int,
+    reconstruction_method: str = "unknown",
+    reconstruction_warnings: Optional[list[str]] = None,
 ) -> MapArtifact:
     """Write map artifact files to disk."""
     output_dir = output_dir.expanduser().resolve()
@@ -41,6 +44,7 @@ def export_artifact(
         frame_count=frame_count,
         min_coverage=pipeline_input.config.min_coverage,
         has_poses=pipeline_input.poses is not None,
+        reconstruction_warnings=reconstruction_warnings or [],
     )
     report_json.write_text(report.model_dump_json(indent=2), encoding="utf-8")
 
@@ -48,6 +52,7 @@ def export_artifact(
         pipeline_input=pipeline_input,
         files=[map_glb, collision_glb, bounds_json, report_json],
         bounds=bounds,
+        reconstruction_method=reconstruction_method,
     )
     manifest_json.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -78,17 +83,20 @@ def _build_report(
     frame_count: int,
     min_coverage: float,
     has_poses: bool,
+    reconstruction_warnings: list[str],
 ) -> BuildReport:
-    warnings: list[str] = []
+    warnings = list(reconstruction_warnings)
     errors: list[str] = []
 
     if not has_poses:
-        warnings.append("No camera poses provided; reconstruction quality may be lower.")
+        errors.append("Camera poses are required for map reconstruction.")
 
     if coverage < min_coverage:
         errors.append(
             f"Coverage {coverage:.2f} is below minimum threshold {min_coverage:.2f}."
         )
+
+    if errors:
         status = ReportStatus.FAIL
     elif warnings:
         status = ReportStatus.WARNING
@@ -110,11 +118,13 @@ def _build_manifest(
     pipeline_input: PipelineInput,
     files: list[Path],
     bounds: dict,
+    reconstruction_method: str,
 ) -> dict:
     checksums = {path.name: _sha256(path) for path in files if path.exists()}
     return {
         "schema_version": "1.0.0",
         "pipeline_version": __version__,
+        "reconstruction_method": reconstruction_method,
         "created_at": datetime.now(tz=timezone.utc).isoformat(),
         "source_video": str(pipeline_input.video),
         "units": "meters",

@@ -1,0 +1,107 @@
+import numpy as np
+import pytest
+
+from nvc.reconstruct.zone_crop import (
+    clip_below_height,
+    crop_to_zone,
+    estimate_support_height,
+    estimate_zone_center,
+)
+
+INTRINSIC = np.array(
+    [[100.0, 0.0, 32.0], [0.0, 100.0, 24.0], [0.0, 0.0, 1.0]],
+    dtype=np.float64,
+)
+
+
+def test_estimate_zone_center_from_crosshair() -> None:
+    depth = np.full((48, 64), 2.0, dtype=np.float32)
+    pose = np.eye(4)
+
+    center = estimate_zone_center([depth], [pose], INTRINSIC, z_forward_sign=-1.0)
+
+    assert center is not None
+    # The camera sits at the origin looking down -Z, so 2 m ahead is z = -2.
+    assert center[2] == pytest.approx(-2.0)
+    assert center[0] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_estimate_zone_center_averages_across_views() -> None:
+    """Two cameras aimed at the same spot from opposite sides must agree on it."""
+    depth = np.full((48, 64), 1.0, dtype=np.float32)
+
+    front = np.eye(4)
+    front[:3, 3] = [0.0, 0.0, 1.0]
+
+    back = np.eye(4)
+    back[:3, :3] = np.array([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])
+    back[:3, 3] = [0.0, 0.0, -1.0]
+
+    center = estimate_zone_center(
+        [depth, depth],
+        [front, back],
+        INTRINSIC,
+        z_forward_sign=-1.0,
+    )
+
+    assert center is not None
+    assert center[2] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_estimate_zone_center_without_valid_depth() -> None:
+    depth = np.zeros((48, 64), dtype=np.float32)
+    assert estimate_zone_center([depth], [np.eye(4)], INTRINSIC, z_forward_sign=-1.0) is None
+
+
+def test_crop_to_zone() -> None:
+    points = np.array(
+        [[0.0, 0.0, 0.0], [0.4, 0.0, 0.4], [2.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
+        dtype=np.float64,
+    )
+    colors = np.zeros_like(points)
+
+    cropped, cropped_colors = crop_to_zone(points, colors, np.zeros(3), 1.0)
+
+    # The crop is a vertical column: height is never a reason to discard a point.
+    assert len(cropped) == 3
+    assert len(cropped_colors) == 3
+
+
+def test_crop_to_zone_keeps_cloud_when_center_is_off() -> None:
+    points = np.array([[5.0, 0.0, 5.0]], dtype=np.float64)
+    colors = np.zeros_like(points)
+
+    cropped, _ = crop_to_zone(points, colors, np.zeros(3), 1.0)
+
+    assert len(cropped) == 1
+
+
+def test_estimate_support_height_finds_sofa_not_floor() -> None:
+    rng = np.random.default_rng(0)
+    seat = np.column_stack([
+        rng.uniform(-0.5, 0.5, 4000),
+        rng.normal(-0.85, 0.005, 4000),
+        rng.uniform(-0.5, 0.5, 4000),
+    ])
+    floor = np.column_stack([
+        rng.uniform(-0.5, 0.5, 300),
+        rng.normal(-1.27, 0.005, 300),
+        rng.uniform(-0.5, 0.5, 300),
+    ])
+
+    support = estimate_support_height(np.vstack([seat, floor]))
+
+    assert support == pytest.approx(-0.85, abs=0.03)
+
+
+def test_estimate_support_height_needs_points() -> None:
+    assert estimate_support_height(np.zeros((10, 3))) is None
+
+
+def test_clip_below_height() -> None:
+    points = np.array([[0.0, 0.0, 0.0], [0.0, -0.5, 0.0]], dtype=np.float64)
+    colors = np.zeros_like(points)
+
+    kept, _ = clip_below_height(points, colors, 0.0, 0.02)
+
+    assert len(kept) == 1
