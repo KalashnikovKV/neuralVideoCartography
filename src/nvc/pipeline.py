@@ -23,15 +23,20 @@ def build_map(
     poses: Path | str | None = None,
     metadata: Path | str | None = None,
     config: PipelineConfig | None = None,
+    autotune: bool = True,
 ) -> MapArtifact:
     """Transform a video file into a game-ready map artifact."""
     base_config = config or PipelineConfig()
     capture_metadata = load_capture_metadata(metadata)
-    tuned_config, tuning_notes = tune_config_for_capture(
-        base_config,
-        metadata=capture_metadata,
-        poses_path=poses,
-    )
+    if autotune:
+        tuned_config, tuning_notes = tune_config_for_capture(
+            base_config,
+            metadata=capture_metadata,
+            poses_path=poses,
+        )
+    else:
+        tuned_config = base_config
+        tuning_notes = []
     for note in tuning_notes:
         print(f"auto-tune: {note}", flush=True)
 

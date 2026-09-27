@@ -1,4 +1,4 @@
-"""Isolate the 1x1 m capture zone the operator aimed at.
+"""Isolate the capture zone the operator aimed at.
 
 A capture always sees more than the zone of interest: the surrounding floor,
 furniture and walls all land in the point cloud and drown the actual subject.

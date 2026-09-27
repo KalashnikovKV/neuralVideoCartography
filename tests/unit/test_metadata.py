@@ -54,7 +54,7 @@ def zone_metadata_path(tmp_path: Path) -> Path:
     path.write_text(
         json.dumps(
             {
-                "capture_mode": "map_zone_1m",
+                "capture_mode": "map_zone",
                 "horizontal_fov_deg": 62,
                 "duration_sec": 19.5,
             }
@@ -67,7 +67,7 @@ def zone_metadata_path(tmp_path: Path) -> Path:
 def test_load_capture_metadata(zone_metadata_path: Path) -> None:
     metadata = load_capture_metadata(zone_metadata_path)
     assert metadata is not None
-    assert metadata.capture_mode == "map_zone_1m"
+    assert metadata.capture_mode == "map_zone"
     assert metadata.horizontal_fov_deg == 62.0
 
 
@@ -104,7 +104,7 @@ def lidar_metadata_path(tmp_path: Path) -> Path:
     path.write_text(
         json.dumps(
             {
-                "capture_mode": "map_zone_1m",
+                "capture_mode": "map_zone",
                 "duration_sec": 19.5,
                 "camera_intrinsics": {
                     "fx": 1400.0,
@@ -174,7 +174,7 @@ def test_tune_config_uses_intrinsics_and_floor(
     assert config.floor_y_m == pytest.approx(-0.82)
     assert config.max_keyframes == 48
     assert config.voxel_size == pytest.approx(0.015)
-    assert config.zone_size_m == pytest.approx(1.0)
+    assert config.zone_size_m == pytest.approx(0.8)
     assert any("floor" in note for note in notes)
 
 

@@ -1,0 +1,25 @@
+{
+  "capture_mode": "map_zone",
+  "duration_sec": 19.5,
+  "camera_intrinsics": {
+    "fx": 1400.0,
+    "fy": 1400.0,
+    "cx": 960.0,
+    "cy": 720.0,
+    "width": 1920,
+    "height": 1440
+  },
+  "floor_plane": {
+    "y": -0.82,
+    "normal": [0.0, 1.0, 0.0],
+    "classification": "floor"
+  },
+  "depth": {
+    "available": true,
+    "source": "arkit_smoothed_scene_depth",
+    "width": 256,
+    "height": 192,
+    "frame_count": 97,
+    "index": "depth/index.json"
+  }
+}

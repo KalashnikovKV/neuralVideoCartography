@@ -263,11 +263,11 @@ def _open3d_available() -> bool:
 
 def _open3d_stable() -> bool:
     """Open3D point-cloud ops segfault on some macOS builds at ~100k+ points."""
-    import sys
-
     if not _open3d_available():
         return False
-    return sys.platform != "darwin"
+    from nvc.platform.open3d import is_open3d_mesh_cleanup_enabled
+
+    return is_open3d_mesh_cleanup_enabled()
 
 
 def _nearest_vertex_colors(

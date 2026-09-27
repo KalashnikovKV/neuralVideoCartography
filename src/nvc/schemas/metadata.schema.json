@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/KalashnikovKV/neuralVideoCartography/schemas/metadata.schema.json",
+  "title": "NVC Capture Metadata",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "capture_mode": {
+      "type": "string",
+      "description": "map_zone when scanning a bounded floor patch"
+    },
+    "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+    "horizontal_fov_deg": { "type": "number", "exclusiveMinimum": 10, "exclusiveMaximum": 120 },
+    "video_width": { "type": "integer", "minimum": 320 },
+    "video_height": { "type": "integer", "minimum": 240 },
+    "camera_intrinsics": {
+      "type": "object",
+      "required": ["fx", "fy", "cx", "cy", "width", "height"],
+      "properties": {
+        "fx": { "type": "number", "exclusiveMinimum": 0 },
+        "fy": { "type": "number", "exclusiveMinimum": 0 },
+        "cx": { "type": "number" },
+        "cy": { "type": "number" },
+        "width": { "type": "integer", "exclusiveMinimum": 0 },
+        "height": { "type": "integer", "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "floor_plane": {
+      "type": "object",
+      "required": ["y"],
+      "properties": {
+        "y": { "type": "number" },
+        "normal": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "center": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+        "extent": { "type": "array", "items": { "type": "number" } },
+        "classification": { "type": "string" },
+        "source": { "type": "string" },
+        "anchor_id": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "depth": {
+      "type": "object",
+      "properties": {
+        "available": { "type": "boolean" },
+        "source": { "type": "string" },
+        "width": { "type": "integer", "exclusiveMinimum": 0 },
+        "height": { "type": "integer", "exclusiveMinimum": 0 },
+        "frame_count": { "type": "integer", "minimum": 0 },
+        "index": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "zone_anchor": {
+      "type": "object",
+      "required": ["center", "size_m"],
+      "properties": {
+        "size_m": { "type": "number", "exclusiveMinimum": 0 },
+        "center": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "transform": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 4,
+            "maxItems": 4
+          }
+        },
+        "source": { "type": "string" },
+        "locked_at_recording_start": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

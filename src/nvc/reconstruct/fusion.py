@@ -725,11 +725,11 @@ def _tsdf_available() -> bool:
 
 def _tsdf_stable() -> bool:
     """Open3D TSDF integration segfaults on some macOS builds."""
-    import sys
-
     if not _tsdf_available():
         return False
-    return sys.platform != "darwin"
+    from nvc.platform.open3d import is_open3d_tsdf_enabled
+
+    return is_open3d_tsdf_enabled()
 
 
 def _fuse_frames_tsdf(

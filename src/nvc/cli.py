@@ -57,6 +57,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Minimum LiDAR confidence to keep a sample (0=low, 1=medium, 2=high)",
     )
+    build.add_argument(
+        "--no-autotune",
+        action="store_true",
+        help="Skip capture-aware config tuning from metadata and poses",
+    )
 
     validate = subparsers.add_parser("validate", help="Validate an existing map artifact")
     validate.add_argument("artifact_dir", type=Path, help="Directory with manifest.json")
@@ -90,6 +95,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
             poses=args.poses,
             metadata=args.metadata,
             config=config,
+            autotune=not args.no_autotune,
         )
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)

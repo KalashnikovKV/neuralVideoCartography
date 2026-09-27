@@ -1,307 +1,160 @@
-# neuralVideoCartography — видение и архитектура
+# neuralVideoCartography — vision and architecture
 
-Документ фиксирует итоги проектирования: цели, границы пакета, контракты и план развития.
+Architecture for the map-building core of **A System for Creating 3D Game Maps from Video**, aligned with the diploma blueprint and technical specification (TZ).
 
----
-
-## 1. Идея
-
-На основе видео с телефона строить **игровую 3D-карту** — не цифровой двойник помещения, а **узнаваемое пространство**, по которому игрок понимает: «это то место, которое я снимал».
-
-Карта используется в играх: ходьба, коллизии, navmesh, размещение игровых объектов (сундуки и т.д.) — но **вся игровая логика живёт вне этого пакета**.
+*Last updated: September 2026*
 
 ---
 
-## 2. Scope пакета
+## 1. Idea
 
-### Одна задача
+A short phone capture of a real surface patch (default **~80×80 cm**) becomes a simplified **game map package**: visual mesh, collision, metrics. Processing is local CLI today and **server-side** in the diploma; the result is opened in a **browser** (walk on collision + source frame), not as a full game.
 
-**Video → map.**
-
-Пакет принимает видео (и опционально метаданные) и возвращает файлы готовой упрощённой карты + отчёт о качестве.
-
-### Что входит
-
-| Модуль | Назначение |
-|--------|------------|
-| **Ingest** | Приём видео, опционально poses/metadata, базовая валидация |
-| **Reconstruct** | Грубая геометрия из видео (depth fusion, sparse geometry) |
-| **Simplify** | Упрощение до узнаваемой карты (decimation, merge плоскостей, фильтр шума) |
-| **Export** | Запись mesh, collision, manifest, report |
-| **Config** | Параметры pipeline (лимиты полигонов, пороги качества) |
-
-Публичный интерфейс:
-
-- **Python API** — `build_map(video, config) -> MapArtifact`
-- **CLI** — тонкая обёртка для CI и ручных прогонов (`nvc build ...`)
-
-### Что не входит
-
-| Компонент | Где живёт |
-|-----------|-----------|
-| Capture app (камера, overlay зоны съёмки) | Отдельное мобильное приложение |
-| Ограничение зоны съёмки (UX рамки, подсказки) | Мобильное приложение |
-| Auto-placement объектов (сундуки, враги) | Игра или отдельный tooling |
-| In-game редактор для игрока | Конкретная игра |
-| Unity / Unreal adapters | Отдельные репозитории или папки в играх |
-| HTTP API / очередь задач | Отдельный сервис-обёртка (`nvc-service`) |
-| Demo game | Отдельный проект |
+Recognisability of layout beats photoreal detail. Character size for demos is chosen by the presenter/importer — the pipeline keeps **sensor meters**.
 
 ---
 
-## 3. Принципы качества карты
+## 2. System composition (TZ / blueprint)
 
-| Важно | Не важно |
-|-------|----------|
-| Пропорции и планировка | Пиксель-в-пиксель совпадение с реальностью |
-| Крупные ориентиры (углы, проходы, мебель) | Мелкий декор, фотoreal текстуры |
-| Проходимость и логика пространства | Высокополигональный mesh |
-| Узнаваемость по силуэту и layout | Gaussian Splatting / тяжёлая фотограмметрия |
+| Part | Responsibility |
+|------|----------------|
+| **Capture** (`nvc-capture`) | Expo / RN / ARKit + LiDAR; zone; preflight; bundle |
+| **Build core** (this repo) | Keyframes → LiDAR depth → cloud → mesh → clean → simplify → package |
+| **Service (diploma)** | FastAPI + worker queue; PostgreSQL; object storage |
+| **Browser (diploma)** | Upload, job list + status filter, report, walk on `collision.glb` |
+| **Delivery (diploma)** | OpenAPI 3, secret-free image, CI ≥70%, public URL, Terraform |
 
-**Метрика успеха:** игрок заходит и узнаёт место, а не сравнивает текстуру стены с оригиналом.
+CLI `nvc build` / `nvc validate` remains how the worker runs the core.
 
-Упрощение геометрии — **осознанное**: decimation до target budget, merge coplanar faces, удаление мелких артеfactов, отдельный упрощённый collision mesh.
+### Timeline
 
-> Примечание: «кубическая карта» обсуждалась как **иллюстрация принципа упрощения**, а не как требование к стилю. Финальный mesh — low/medium poly, не обязательно block/voxel.
+| Phase | Scope |
+|-------|--------|
+| **Before diploma** | Capture app + local pipeline. No cloud, no browser viewer. Legacy mesh shrink if extent > 8 m → 6 m still present. |
+| **During diploma** | Server + DB + storage + React walk; sensor-scale only; OpenAPI / CI / Terraform. Practice = business analysis. |
+| **After diploma** | Phone upload; Android in acceptance; textures / LOD / own depth model. Game + mandatory Unreal stay out. |
 
 ---
 
-## 4. Разделение ответственности
+## 3. Package scope
+
+### In
+
+| Module | Role |
+|--------|------|
+| Ingest | Video, poses, metadata, depth index |
+| Reconstruct | Metric LiDAR (primary), monocular if configured, fusion, zone/floor crop, mesh |
+| Simplify | Visual ≤ 50k tris; collision ≤ 25% and ≥ 100 faces |
+| Export | Five-file package + report |
+| Validate | `nvc validate` vs quality budgets |
+
+### Out
+
+Full game, mandatory Unreal, custom depth training, photoreal textures, Android as acceptance, admin panel. Godot import notes = Should; LOD = Could.
+
+**Hard rules:** no placeholder geometry on failure; no gameplay rescale of the mesh; poses required on the acceptance path.
+
+---
+
+## 4. Contracts
+
+### Input (LiDAR acceptance)
 
 ```text
-┌─────────────────────┐     video (+ optional poses)     ┌──────────────────────────┐
-│  Mobile capture app │ ───────────────────────────────► │  neuralVideoCartography  │
-│  (iOS / Android)    │                                  │  (video → map)           │
-└─────────────────────┘                                  └────────────┬─────────────┘
-        │                                                               │
-        │ overlay зоны, подсказки,                                      │ map.glb + manifest + report
-        │ preflight «переснимите»                                       ▼
-        │                                                      ┌─────────────────┐
-        │                                                      │  Unity / другие │
-        │                                                      │  игры           │
-        └──────────────────────────────────────────────────────│  (import + gameplay)
-                                                               └─────────────────┘
+video.mp4          # 10–30 s, H.264
+poses.json         # schema 1.0.0, Y-up, meters — required
+metadata.json      # capture_mode=map_zone, intrinsics, zone_anchor, depth
+depth/             # metric LiDAR frames
 ```
 
-### Мобильное приложение
+Zone default **0.8 m**; soft span **≤ 0.92 m**; path **≥ 0.28 m**; yaw **≥ 90°**.
 
-- Overlay зоны, которую нужно снять
-- Подсказки: скорость, обход, покрытие
-- Запись видео
-- Опционально: ARKit/ARCore poses
-- Preflight до отправки (blur, покрытие, длительность)
+OpenAPI (diploma) documents the same bundle including depth in LiDAR mode.
 
-### Пакет
-
-- Принимает **готовое видео** (минимальный контракт)
-- Строит карту, не зная про UI камеры
-- Отдаёт success/fail в `report.json`
-
-### Игра (Unity и др.)
-
-- Импортирует `map.glb`, `collision.glb`
-- NavMesh bake, gameplay, placement, multiplayer
-- Опционально: тонкий Editor adapter для автоматического setup сцены
-
----
-
-## 5. Контракт входа
-
-### Минимум (v1)
-
-```text
-video.mp4
-```
-
-### Опционально (улучшает качество)
-
-```text
-poses.json      # траектория камеры (ARKit / ARCore)
-metadata.json   # fps, resolution, device, duration
-```
-
-### Config (параметры pipeline)
-
-```text
-max_triangles       # лимит полигонов визуального mesh
-min_coverage        # порог покрытия для success
-depth / fusion params
-```
-
-**Зона съёмки (bounds) в пакет не передаётся** — пользователь снимает нужную область под контролем мобильного приложения. При необходимости optional `bounds` можно добавить позже без смены архитектуры.
-
----
-
-## 6. Контракт выхода
+### Output
 
 ```text
 map_artifact/
-├── manifest.json    # версия pipeline, schema_version, checksums, scale/orientation
-├── map.glb          # упрощённый визуальный mesh
-├── collision.glb    # упрощённый mesh для физики
-├── bounds.json      # вычисленный объём карты (output)
-└── report.json      # success | fail, coverage, warnings, similarity hints
+├── map.glb
+├── collision.glb
+├── manifest.json    # units, Y-up, centering note, method
+├── bounds.json
+└── report.json      # success | fail + metrics
 ```
 
-### manifest.json
-
-- `schema_version` — semver схемы артеfactа
-- `pipeline_version` — версия nvc
-- Единицы: **метры**, ориентация: **Y-up** (или явно documented)
-- Checksums файлов
-
-### report.json
-
-- `status`: `success` | `fail` | `warning`
-- Причины fail: мало coverage, сильный blur, недостаточно parallax
-- Метрики для показа пользователю в приложении
-
-Опционально позже: `navmesh.obj` или `navmesh_hints.json` как производная геометрии.
+Format: glTF 2.0 / GLB, meters, Y-up.
 
 ---
 
-## 7. Pipeline (внутренняя логика)
+## 5. Pipeline
 
 ```text
-Video (+ optional poses)
-    → Extract keyframes
-    → Depth / sparse geometry
-    → Fuse geometry
-    → Simplify (decimate, merge planes, denoise)
-    → Export GLB + manifest + report
+bundle
+  → keyframes + pose binding
+  → point cloud (meters, Y-up)
+  → zone / floor crop
+  → mesh
+  → clean + simplify
+  → package
 ```
 
-### Технологический фокус
-
-- **Ядро:** monocular depth + fusion (Open3D, numpy)
-- **Опционально:** poses из ARKit; лёгкий visual odometry
-- **Не в MVP:** COLMAP как основной путь, Gaussian Splatting, texture baking
-
-### Два уровня quality gate
-
-1. **Mobile preflight** — экономит трафик и время («переснимите до отправки»)
-2. **Package report** — универсальная проверка («из этого видео карту не построить»)
+Primary method: `metric_depth_fusion`. Depth Anything V2 only if selected (S3). Missing poses → `fail` (N2).
 
 ---
 
-## 8. Переиспользование в Unity
+## 6. Test set (TZ §4)
 
-Пакет **не встраивается в Unity как Python**. Unity — consumer готовых файлов.
+| ID | Intent |
+|----|--------|
+| S1 / S2 | Default-zone LiDAR scenes → `success` |
+| S3 | No depth + monocular config → optional |
+| N1 | Bad duration / no orbit → `fail` |
+| N2 | Bad poses → `fail` |
 
-### Сценарии интеграции
-
-| Сценарий | Описание |
-|----------|----------|
-| **Offline** | Video → nvc на сервере/ПК → `map.glb` в Assets / Addressables |
-| **Cloud** | App upload → backend `nvc build` → Unity runtime download |
-| **Editor tool** | Отдельный mini-adapter: import GLB, auto colliders, layers |
-
-### Импорт в Unity
-
-- GLB через **glTFast**, **UnityGLTF** или FBX-конвертация в CI
-- `collision.glb` → MeshCollider / отдельный layer
-- NavMesh bake в Unity по collision mesh
-
-### Несколько игр — один pipeline
-
-```text
-nvc (один раз)
-  ├── Unity Game A
-  ├── Unity Game B
-  └── Unreal / Web (тот же GLB + manifest)
-```
+Reviewers use saved bundles + web UI; a LiDAR device is not required for system demo.
 
 ---
 
-## 9. Отдельный пакет — решение
+## 7. Quality (TZ §7)
 
-**Вывод:** вынос transform в отдельный пакет — **правильное направление**, если планируется несколько игр и отдельное capture app.
-
-**Но:** не гнаться за PyPI day one. Этапы:
-
-| Этап | Действие |
-|------|----------|
-| **1 (сейчас)** | Модуль в `neuralVideoCartography` с чистым API и контрактом выхода |
-| **2** | Golden tests, стабильный artifact 4–6 недель без ломающих изменений |
-| **3** | PyPI + Docker image, когда pipeline предсказуем |
-| **4** | HTTP service как обёртка, если нужен cloud |
-
-**Критерий «пора публиковать»:** pipeline стабилен на 3+ видео, формат выхода не меняется каждую неделю, есть вторая consumer-система (игра или capture app).
+S1/S2 must meet Q1–Q9 for diploma acceptance (Q6/Q8/Q9 need the service + SPA). Pipeline-side focus now: Q1–Q5, Q7 shape, fail on N1/N2, never `placeholder`.
 
 ---
 
-## 10. Структура репозитория
+## 8. Stack
 
-```text
-neuralVideoCartography/
-├── src/nvc/
-│   ├── ingest/
-│   ├── reconstruct/
-│   ├── simplify/
-│   ├── export/
-│   └── types/           # MapArtifact, Config, Report
-├── schemas/             # JSON Schema: manifest, report
-├── tests/
-│   ├── golden/          # video fixture → expected artifact
-│   └── unit/
-├── examples/
-│   └── sample_run/      # одно видео + config + ожидаемый output
-├── docs/
-│   └── VISION_AND_ARCHITECTURE.md   # этот документ
-├── pyproject.toml
-└── README.md
-```
+| Layer | Choice |
+|-------|--------|
+| Capture | Expo, React Native, ARKit, LiDAR device |
+| Core | Python, OpenCV, NumPy, PyTorch, Open3D, trimesh, scikit-image |
+| Depth | LiDAR metric; Depth Anything V2 reserve |
+| Service (diploma) | FastAPI, worker, PostgreSQL/SQLAlchemy, object storage |
+| Client (diploma) | React SPA |
+| Delivery | GitHub Actions, multi-stage image, Compose, Terraform |
 
 ---
 
-## 11. MVP
+## 9. Risks (from TZ)
 
-| # | Цель | Результат |
-|---|------|-----------|
-| **M1** | Proof of pipeline | Video → coarse mesh → `map.glb` |
-| **M2** | Production artifact | Simplify + collision + manifest + report |
-| **M3** | Quality gate | Fail с понятной причиной в report |
-| **M4** | Poses support | Optional ARKit poses улучшают fusion |
-| **M5** | Reproducibility | Golden tests + Docker image |
-
-Capture app и Unity adapter — **параллельно**, вне scope этого репозитория.
-
----
-
-## 12. Стек
-
-| Слой | Технология |
+| Risk | Mitigation |
 |------|------------|
-| Core pipeline | Python 3.11+ |
-| Depth / ML | PyTorch / ONNX (Depth Anything, MiDaS и аналоги) |
-| Geometry | Open3D, trimesh, numpy |
-| Export | GLB/GLTF |
-| CLI / packaging | pyproject.toml, optional Docker |
-| Deploy worker | Docker (CUDA optional extras) |
+| Unrecognisable mesh | Small zone, required poses, fail instead of junk geometry |
+| Reviewer without LiDAR phone | Saved test bundles + browser path |
+| Compute cost | Configurable zone; keyframe / point caps |
+| Bad capture | Preflight + report reason; reshoot |
 
 ---
 
-## 13. Риски и митигация
+## 10. Decisions checklist
 
-| Риск | Митигация |
-|------|-----------|
-| Карта «не узнаваема» | Similarity hints в report; ручной approve в игре на раннем этапе |
-| Depth без AR poses плохой | Рекомендовать poses из capture app; warning в report |
-| Mesh тяжёлый для мобилок | Жёсткий `max_triangles`, отдельный collision |
-| Scope creep (placement, Unity) | Жёсткая граница: только video → map |
-| Преждевременный PyPI | Сначала качество pipeline и golden tests |
-
----
-
-## 14. Решения (checklist)
-
-- [x] Пакет = **только** преобразование video → map
-- [x] Узнаваемость важнее детализации
-- [x] Зона съёмки — на стороне мобильного приложения
-- [x] Игры и placement — вне пакета
-- [x] Unity reuse через **GLB + manifest + report**, не через встроенный Python
-- [x] Отдельный репозиторий для transform — да; публикация — когда pipeline стабилен
+- [x] Core package = transform only  
+- [x] Map zone default 0.8 m / `capture_mode: map_zone`  
+- [x] LiDAR acceptance; monocular config-only  
+- [x] Poses required  
+- [x] Five-file package, Y-up meters  
+- [ ] Remove legacy 8 m→6 m shrink (diploma)  
+- [ ] Service + SPA + OpenAPI + Terraform (diploma)  
 
 ---
 
-*Последнее обновление: август 2026*
+*Aligned with diploma blueprint / TZ — September 2026*

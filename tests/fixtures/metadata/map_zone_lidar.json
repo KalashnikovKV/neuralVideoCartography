@@ -1,0 +1,12 @@
+{
+  "capture_mode": "map_zone",
+  "duration_sec": 19.5,
+  "depth": {
+    "available": true,
+    "source": "arkit_smoothed_scene_depth",
+    "width": 256,
+    "height": 192,
+    "frame_count": 97,
+    "index": "depth/index.json"
+  }
+}
