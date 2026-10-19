@@ -3,11 +3,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from nvc._version import __version__
 from nvc.pipeline import build_map
-from nvc.reconstruct.poses import PoseValidationError, PosesRequiredError
+from nvc.quality import evaluate_package
+from nvc.reconstruct.pipeline import ReconstructionError
+from nvc.reconstruct.poses import PosesRequiredError, PoseValidationError
+from nvc.reconstruct.zone_crop import ZoneCropError
 from nvc.types.config import PipelineConfig
 from nvc.types.report import ReportStatus
 
@@ -36,7 +40,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     build = subparsers.add_parser("build", help="Build a map artifact from video")
     build.add_argument("video", type=Path, help="Input video file")
-    build.add_argument("--out", type=Path, required=True, help="Output directory")
+    build.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output directory. Default: nvc-results/<date_time> in this repo",
+    )
     build.add_argument("--poses", type=Path, required=True, help="Camera poses JSON (ARKit/ARCore)")
     build.add_argument("--metadata", type=Path, default=None, help="Optional metadata JSON")
     build.add_argument("--max-triangles", type=int, default=50_000)
@@ -69,6 +78,13 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def default_run_dir(now: datetime | None = None) -> Path:
+    """One folder per run, next to the neuralVideoCartography repo."""
+    moment = now or datetime.now().astimezone()
+    root = Path(__file__).resolve().parents[2] / "nvc-results"
+    return root / moment.strftime("%Y-%m-%d_%H%M%S")
+
+
 def _cmd_build(args: argparse.Namespace) -> int:
     config_kwargs: dict[str, float | int | bool] = {
         "max_triangles": args.max_triangles,
@@ -89,9 +105,10 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
     try:
         print("building map...", flush=True)
+        output_dir = args.out if args.out is not None else default_run_dir()
         artifact = build_map(
             video=args.video,
-            output_dir=args.out,
+            output_dir=output_dir,
             poses=args.poses,
             metadata=args.metadata,
             config=config,
@@ -100,7 +117,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    except (PosesRequiredError, PoseValidationError) as exc:
+    except (PosesRequiredError, PoseValidationError, ZoneCropError, ReconstructionError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -132,6 +149,12 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     missing = [name for name in required_files if not (artifact_dir / name).is_file()]
     if missing:
         print(f"error: missing files: {', '.join(missing)}", file=sys.stderr)
+        return 1
+
+    quality = evaluate_package(artifact_dir)
+    if not quality.ok:
+        for item in quality.failures():
+            print(f"error: {item.code}: {item.detail}", file=sys.stderr)
         return 1
 
     print(f"artifact valid (status={report.get('status')})")

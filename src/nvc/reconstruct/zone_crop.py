@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Optional
 
 import numpy as np
+import trimesh
 
 
 def estimate_zone_center(
@@ -49,6 +50,135 @@ def estimate_zone_center(
     return np.median(np.asarray(aims), axis=0)
 
 
+class ZoneCropError(RuntimeError):
+    """The reconstruction does not contain the map zone."""
+
+
+def clip_mesh_to_zone(
+    mesh: trimesh.Trimesh,
+    center: np.ndarray,
+    size_m: float,
+) -> trimesh.Trimesh:
+    """Cut the mesh to a vertical square of ``size_m`` centred on the zone.
+
+    Height is left unchanged. An empty result is a failed map, not a reason
+    to keep the surrounding room.
+    """
+    half = float(size_m) / 2.0
+    cx = float(center[0])
+    cz = float(center[2])
+    planes = (
+        (0, cx - half, True),
+        (0, cx + half, False),
+        (2, cz - half, True),
+        (2, cz + half, False),
+    )
+
+    polygons = _face_polygons(mesh)
+    for axis, limit, keep_greater in planes:
+        polygons = [
+            _clip_polygon(polygon, axis, limit, keep_greater)
+            for polygon in polygons
+        ]
+        polygons = [polygon for polygon in polygons if len(polygon) >= 3]
+
+    triangles = [triangle for polygon in polygons for triangle in _fan_triangles(polygon)]
+    if not triangles:
+        raise ZoneCropError(f"Nothing remains inside the {size_m:.2f} m map zone.")
+
+    vertices = np.vstack(triangles)
+    faces = np.arange(len(vertices), dtype=np.int64).reshape(-1, 3)
+    clipped = trimesh.Trimesh(vertices=vertices[:, :3], faces=faces, process=False)
+    if vertices.shape[1] > 3:
+        clipped.visual.vertex_colors = np.clip(np.rint(vertices[:, 3:]), 0, 255).astype(np.uint8)
+    clipped.merge_vertices()
+    if len(clipped.faces) == 0:
+        raise ZoneCropError(f"Nothing remains inside the {size_m:.2f} m map zone.")
+    return clipped
+
+
+def _face_polygons(mesh: trimesh.Trimesh) -> list[np.ndarray]:
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces)
+    colors = _vertex_colors(mesh)
+    polygons: list[np.ndarray] = []
+    for face in faces:
+        if colors is None:
+            polygons.append(vertices[face])
+            continue
+        polygons.append(np.column_stack([vertices[face], colors[face]]))
+    return polygons
+
+
+def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
+    visual = getattr(mesh, "visual", None)
+    if visual is None or getattr(visual, "kind", None) != "vertex":
+        return None
+    colors = np.asarray(visual.vertex_colors)
+    if len(colors) != len(mesh.vertices):
+        return None
+    return colors.astype(np.float64)
+
+
+def _clip_polygon(
+    polygon: np.ndarray,
+    axis: int,
+    limit: float,
+    keep_greater: bool,
+) -> np.ndarray:
+    if len(polygon) == 0:
+        return polygon
+    kept: list[np.ndarray] = []
+    previous = polygon[-1]
+    previous_inside = _inside_halfplane(previous, axis, limit, keep_greater)
+    for current in polygon:
+        current_inside = _inside_halfplane(current, axis, limit, keep_greater)
+        if current_inside:
+            if not previous_inside:
+                kept.append(_edge_crossing(previous, current, axis, limit))
+            kept.append(current)
+        elif previous_inside:
+            kept.append(_edge_crossing(previous, current, axis, limit))
+        previous = current
+        previous_inside = current_inside
+    if not kept:
+        return polygon[:0]
+    return np.vstack(kept)
+
+
+def _inside_halfplane(point: np.ndarray, axis: int, limit: float, keep_greater: bool) -> bool:
+    if keep_greater:
+        return float(point[axis]) >= limit - 1e-9
+    return float(point[axis]) <= limit + 1e-9
+
+
+def _edge_crossing(start: np.ndarray, end: np.ndarray, axis: int, limit: float) -> np.ndarray:
+    delta = float(end[axis] - start[axis])
+    if abs(delta) < 1e-15:
+        return start.copy()
+    weight = float(np.clip((limit - float(start[axis])) / delta, 0.0, 1.0))
+    return start + weight * (end - start)
+
+
+def _fan_triangles(polygon: np.ndarray) -> list[np.ndarray]:
+    if len(polygon) < 3:
+        return []
+    if len(polygon) == 3:
+        return [polygon]
+    return [
+        np.vstack([polygon[0], polygon[index], polygon[index + 1]])
+        for index in range(1, len(polygon) - 1)
+    ]
+
+
+def horizontal_span_m(mesh: trimesh.Trimesh) -> float:
+    """Largest of the X and Z extents, in meters."""
+    if len(mesh.vertices) == 0:
+        return 0.0
+    extents = mesh.extents
+    return float(max(extents[0], extents[2]))
+
+
 def crop_to_zone(
     points: np.ndarray,
     colors: np.ndarray,
@@ -61,7 +191,7 @@ def crop_to_zone(
     inside &= np.abs(points[:, 2] - center[2]) <= half
 
     if not inside.any():
-        return points, colors
+        return points[:0], colors[:0]
     return points[inside], colors[inside]
 
 
@@ -96,5 +226,5 @@ def clip_below_height(
 ) -> tuple[np.ndarray, np.ndarray]:
     keep = points[:, 1] >= height - margin_m
     if not keep.any():
-        return points, colors
+        return points[:0], colors[:0]
     return points[keep], colors[keep]

@@ -13,6 +13,7 @@ venv/
 
 # Artifacts
 map_artifact/
+nvc-results/
 *.glb
 examples/sample_run/output/
 

@@ -112,7 +112,7 @@ def test_tune_config_zone_anchor_size_is_source_of_truth(
 
     assert config.zone_size_m == pytest.approx(0.8)
     assert config.zone_center_m == pytest.approx([0.43, -0.71, -0.58])
-    assert any("zone size 0.8m from app" in note for note in notes)
+    assert any("zone crop 0.8m" in note for note in notes)
 
 
 def test_tune_config_map_zone_mode_is_small_zone_even_with_room_poses(
@@ -132,10 +132,10 @@ def test_tune_config_map_zone_mode_is_small_zone_even_with_room_poses(
     assert any("small-zone" in note for note in notes)
 
 
-def test_tune_config_no_metadata_no_poses_is_unchanged() -> None:
+def test_tune_config_no_metadata_no_poses_uses_80cm_zone() -> None:
     config, notes = tune_config_for_capture(PipelineConfig())
-    assert config == PipelineConfig()
-    assert notes == []
+    assert config.zone_size_m == pytest.approx(DEFAULT_ZONE_SIZE_M)
+    assert any(f"zone crop {DEFAULT_ZONE_SIZE_M:.1f}m" in note for note in notes)
 
 
 def test_zone_anchor_default_size_m_is_0_8() -> None:

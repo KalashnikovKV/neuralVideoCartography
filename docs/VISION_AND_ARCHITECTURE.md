@@ -30,7 +30,7 @@ CLI `nvc build` / `nvc validate` remains how the worker runs the core.
 
 | Phase | Scope |
 |-------|--------|
-| **Before diploma** | Capture app + local pipeline. No cloud, no browser viewer. Legacy mesh shrink if extent > 8 m → 6 m still present. |
+| **Before diploma** | Capture app + local pipeline. No cloud, no browser viewer. Mesh is centered in sensor meters; extent is not rescaled. |
 | **During diploma** | Server + DB + storage + React walk; sensor-scale only; OpenAPI / CI / Terraform. Practice = business analysis. |
 | **After diploma** | Phone upload; Android in acceptance; textures / LOD / own depth model. Game + mandatory Unreal stay out. |
 
@@ -152,7 +152,7 @@ S1/S2 must meet Q1–Q9 for diploma acceptance (Q6/Q8/Q9 need the service + SPA)
 - [x] LiDAR acceptance; monocular config-only  
 - [x] Poses required  
 - [x] Five-file package, Y-up meters  
-- [ ] Remove legacy 8 m→6 m shrink (diploma)  
+- [x] Sensor meters only: center the mesh, do not rescale it  
 - [ ] Service + SPA + OpenAPI + Terraform (diploma)  
 
 ---

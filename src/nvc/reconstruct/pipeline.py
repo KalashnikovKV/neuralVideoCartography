@@ -21,12 +21,25 @@ from nvc.reconstruct.fusion import (
     fuse_frames_to_mesh,
     fuse_metric_frames_to_mesh,
 )
-from nvc.reconstruct.meshing import cleanup_mesh
+from nvc.constants import DEFAULT_ZONE_SIZE_M
+from nvc.reconstruct.meshing import (
+    append_zone_floor_square,
+    cleanup_mesh,
+    dominant_floor_y,
+    drop_downward_faces,
+    drop_floor_underside,
+    smooth_above_floor,
+)
 from nvc.reconstruct.poses import (
-    PoseValidationError,
     PosesRequiredError,
+    PoseValidationError,
     load_pose_bundle,
     resolve_poses_for_frames,
+)
+from nvc.reconstruct.zone_crop import (
+    ZoneCropError,
+    clip_mesh_to_zone,
+    horizontal_span_m,
 )
 from nvc.types.config import PipelineConfig
 
@@ -39,6 +52,10 @@ class ReconstructResult:
     warnings: list[str]
 
 
+class ReconstructionError(RuntimeError):
+    """The capture did not produce an 80×80 cm map."""
+
+
 def reconstruct_geometry(
     ingest: IngestResult,
     config: PipelineConfig,
@@ -48,8 +65,6 @@ def reconstruct_geometry(
     depth_index_path: Path | None = None,
 ) -> ReconstructResult:
     """Build coarse geometry from ingested video."""
-    warnings: list[str] = []
-
     if config.require_poses and poses_path is None:
         msg = "Camera poses are required. Provide --poses poses.json from ARKit/ARCore capture."
         raise PosesRequiredError(msg)
@@ -58,43 +73,23 @@ def reconstruct_geometry(
         frames = extract_keyframes(ingest.video_path, config)
 
     if frames is None or not frames.frames:
-        warnings.append("Could not extract frames from video; using placeholder geometry.")
-        return ReconstructResult(
-            mesh=_placeholder_room_mesh(),
-            coverage=_estimate_coverage(ingest, 0),
-            method="placeholder",
-            warnings=warnings,
-        )
+        raise ReconstructionError("Could not extract frames from the video.")
 
     if not _ml_deps_available():
-        warnings.append(
-            "ML dependencies missing. Install with: pip install -e \".[full]\""
-        )
-        return ReconstructResult(
-            mesh=_placeholder_room_mesh(),
-            coverage=_estimate_coverage(ingest, len(frames.frames)),
-            method="placeholder",
-            warnings=warnings,
-        )
+        raise ReconstructionError('ML dependencies missing. Install with: pip install -e ".[full]"')
 
     try:
         mesh, method = _reconstruct_from_frames(frames, config, poses_path, depth_index_path)
-    except (PoseValidationError, PosesRequiredError):
+    except (PoseValidationError, PosesRequiredError, ZoneCropError, ReconstructionError):
         raise
     except Exception as exc:
-        warnings.append(f"Depth reconstruction failed ({exc}); using placeholder geometry.")
-        return ReconstructResult(
-            mesh=_placeholder_room_mesh(),
-            coverage=_estimate_coverage(ingest, len(frames.frames)),
-            method="placeholder",
-            warnings=warnings,
-        )
+        raise ReconstructionError(f"Depth reconstruction failed ({exc}).") from exc
 
     return ReconstructResult(
         mesh=mesh,
         coverage=_estimate_coverage(ingest, len(frames.frames)),
         method=method,
-        warnings=warnings,
+        warnings=[],
     )
 
 
@@ -126,7 +121,7 @@ def _reconstruct_from_frames(
             f"[1/4] device depth ({len(metric.depths)} frames, {metric.source}, "
             f"poses={pose_bundle.source})..."
         )
-        _log("[2/4] fusing point cloud...")
+        _log("[2/4] fusing depth...")
         mesh = fuse_metric_frames_to_mesh(
             batch,
             metric,
@@ -135,6 +130,7 @@ def _reconstruct_from_frames(
             pose_source=pose_bundle.source,
         )
         method = "metric_depth_fusion"
+        fused_tsdf = True
     else:
         _log(
             f"[1/4] depth estimation ({len(batch.frames)} frames, {config.depth_model}, "
@@ -152,12 +148,31 @@ def _reconstruct_from_frames(
             pose_source=pose_bundle.source,
         )
         method = "depth_fusion"
+        fused_tsdf = False
 
-    _log(f"[2/4] point cloud mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces")
+    _log(f"[2/4] mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces")
 
     _log("[3/4] post-processing mesh...")
-    mesh = cleanup_mesh(mesh, smooth=False, config=config)
-    mesh = _center_and_scale(mesh)
+    if fused_tsdf:
+        mesh = cleanup_mesh(mesh, smooth=False, config=config, bridge=False)
+        _log("  TSDF surface kept")
+    else:
+        mesh = cleanup_mesh(mesh, smooth=False, config=config)
+        before = len(mesh.faces)
+        if dominant_floor_y(mesh) is None:
+            mesh = drop_downward_faces(mesh)
+            _log(f"  dropped underside: {before} -> {len(mesh.faces)} faces")
+        else:
+            mesh = drop_floor_underside(mesh, dominant_floor_y(mesh))
+            mesh = smooth_above_floor(mesh, dominant_floor_y(mesh))
+            _log(
+                f"  floor underside removed, object smoothed: "
+                f"{before} -> {len(mesh.faces)} faces"
+            )
+    floor_y = dominant_floor_y(mesh)
+    mesh = _clip_to_map_zone(mesh, config)
+    mesh = _lay_zone_floor(mesh, config, floor_y)
+    mesh = center_mesh(mesh)
     _log(f"[4/4] mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces")
     return mesh, method
 
@@ -207,14 +222,50 @@ def _load_metric_depth(
     )
 
 
-def _center_and_scale(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
-    mesh = mesh.copy()
-    mesh.apply_translation(-mesh.centroid)
-    extents = mesh.extents
-    max_extent = float(np.max(extents)) if len(extents) else 1.0
-    if max_extent > 8.0:
-        mesh.apply_scale(6.0 / max_extent)
-    return mesh
+def _lay_zone_floor(
+    mesh: trimesh.Trimesh,
+    config: PipelineConfig,
+    floor_y: float | None,
+) -> trimesh.Trimesh:
+    """Put the capture-zone square just under the floor."""
+    if len(mesh.faces) == 0:
+        return mesh
+    if floor_y is None:
+        floor_y = float(mesh.bounds[0, 1])
+    if config.zone_center_m is not None:
+        center = np.asarray(config.zone_center_m, dtype=np.float64)
+    else:
+        bounds = mesh.bounds
+        center = np.array(
+            [
+                (bounds[0, 0] + bounds[1, 0]) / 2.0,
+                0.0,
+                (bounds[0, 2] + bounds[1, 2]) / 2.0,
+            ]
+        )
+    size_m = DEFAULT_ZONE_SIZE_M
+    _log(f"  zone floor square {size_m:.2f} m")
+    return append_zone_floor_square(mesh, center=center, size_m=size_m, floor_y=floor_y)
+
+
+def _clip_to_map_zone(mesh: trimesh.Trimesh, config: PipelineConfig) -> trimesh.Trimesh:
+    """Cut the finished map to the 80×80 cm square."""
+    size_m = DEFAULT_ZONE_SIZE_M
+    if config.zone_center_m is not None:
+        mesh = clip_mesh_to_zone(mesh, np.asarray(config.zone_center_m, dtype=np.float64), size_m)
+    if horizontal_span_m(mesh) <= size_m + 1e-3:
+        return mesh
+    raise ZoneCropError(
+        f"The mesh is {horizontal_span_m(mesh):.2f} m across. "
+        f"A map must be {size_m:.2f}×{size_m:.2f} m."
+    )
+
+
+def center_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Move the centroid to the origin. Extents stay in sensor meters."""
+    centered = mesh.copy()
+    centered.apply_translation(-centered.centroid)
+    return centered
 
 
 def _ml_deps_available() -> bool:
@@ -226,28 +277,6 @@ def _ml_deps_available() -> bool:
     except ImportError:
         return False
     return True
-
-
-def _placeholder_room_mesh() -> trimesh.Trimesh:
-    floor = trimesh.creation.box(extents=[4.0, 0.1, 4.0])
-    floor.apply_translation([0.0, -0.05, 0.0])
-
-    ceiling = trimesh.creation.box(extents=[4.0, 0.1, 4.0])
-    ceiling.apply_translation([0.0, 3.05, 0.0])
-
-    walls = []
-    wall_specs = [
-        ([4.0, 3.0, 0.1], [0.0, 1.5, -2.05]),
-        ([4.0, 3.0, 0.1], [0.0, 1.5, 2.05]),
-        ([0.1, 3.0, 4.0], [-2.05, 1.5, 0.0]),
-        ([0.1, 3.0, 4.0], [2.05, 1.5, 0.0]),
-    ]
-    for extents, translation in wall_specs:
-        wall = trimesh.creation.box(extents=extents)
-        wall.apply_translation(translation)
-        walls.append(wall)
-
-    return trimesh.util.concatenate([floor, ceiling, *walls])
 
 
 def _estimate_coverage(ingest: IngestResult, extracted_frames: int) -> float:

@@ -7,6 +7,7 @@ from typing import Optional
 import trimesh
 
 from nvc._version import __version__
+from nvc.constants import CENTERED_CENTROID_TOLERANCE_M
 from nvc.simplify.mesh import SimplifyResult
 from nvc.types.artifact import MapArtifact
 from nvc.types.config import PipelineInput
@@ -38,6 +39,7 @@ def export_artifact(
 
     bounds = _bounds_from_mesh(simplify_result.visual_mesh)
     bounds_json.write_text(json.dumps(bounds, indent=2), encoding="utf-8")
+    centered = _is_centered(simplify_result.visual_mesh)
 
     report = _build_report(
         coverage=coverage,
@@ -53,6 +55,7 @@ def export_artifact(
         files=[map_glb, collision_glb, bounds_json, report_json],
         bounds=bounds,
         reconstruction_method=reconstruction_method,
+        centered=centered,
     )
     manifest_json.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -65,6 +68,12 @@ def export_artifact(
         report_json=report_json,
         report=report,
     )
+
+
+def _is_centered(mesh: trimesh.Trimesh, tolerance_m: float = CENTERED_CENTROID_TOLERANCE_M) -> bool:
+    centroid = mesh.centroid
+    offset = float(centroid[0] ** 2 + centroid[1] ** 2 + centroid[2] ** 2) ** 0.5
+    return offset <= tolerance_m
 
 
 def _bounds_from_mesh(mesh: trimesh.Trimesh) -> dict:
@@ -119,6 +128,7 @@ def _build_manifest(
     files: list[Path],
     bounds: dict,
     reconstruction_method: str,
+    centered: bool,
 ) -> dict:
     checksums = {path.name: _sha256(path) for path in files if path.exists()}
     return {
@@ -129,6 +139,8 @@ def _build_manifest(
         "source_video": str(pipeline_input.video),
         "units": "meters",
         "up_axis": "Y",
+        "centered": centered,
+        "geometry_scale": 1.0,
         "bounds": bounds,
         "files": {
             "map": "map.glb",

@@ -47,10 +47,14 @@ def cleanup_mesh(
     *,
     smooth: bool = False,
     config: Optional["PipelineConfig"] = None,
+    bridge: bool | None = None,
 ) -> trimesh.Trimesh:
     """Remove floating fragments; optional smoothing is disabled on macOS Open3D builds."""
     mesh = mesh.copy()
-    if config is not None and config.bridge_mesh_gaps:
+    bridge_gaps = config is not None and config.bridge_mesh_gaps
+    if bridge is not None:
+        bridge_gaps = bridge
+    if bridge_gaps and config is not None:
         from nvc.reconstruct.gap_bridge import bridge_mesh_gaps
 
         mesh = bridge_mesh_gaps(
@@ -68,6 +72,147 @@ def cleanup_mesh(
 
     # Open3D smoothing is unstable on some macOS builds and can segfault.
     return mesh
+
+
+def drop_downward_faces(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
+    """Remove the underside of a marching-cubes crust.
+
+    Faces with a downward normal are the second, jagged floor. Side walls,
+    whose normal is nearly horizontal, stay.
+    """
+    if len(mesh.faces) == 0:
+        return mesh
+
+    keep = mesh.face_normals[:, 1] >= 0.0
+    if not bool(np.any(keep)):
+        msg = "No upward faces remain after dropping the underside"
+        raise RuntimeError(msg)
+
+    cropped = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces[keep], process=False)
+    colors = getattr(mesh.visual, "vertex_colors", None)
+    if colors is not None and len(colors) == len(mesh.vertices):
+        cropped.visual.vertex_colors = np.asarray(colors)
+    cropped.remove_unreferenced_vertices()
+    return cropped
+
+
+def dominant_floor_y(mesh: trimesh.Trimesh) -> float | None:
+    """Height of the largest upward sheet, in 1 cm bins."""
+    if len(mesh.faces) == 0:
+        return None
+    upward = mesh.face_normals[:, 1] > 0.5
+    if int(np.count_nonzero(upward)) < 4:
+        return None
+    bins = np.floor(mesh.triangles_center[upward, 1] / 0.01).astype(np.int64)
+    values, counts = np.unique(bins, return_counts=True)
+    return float(values[int(np.argmax(counts))] * 0.01)
+
+
+def drop_floor_underside(
+    mesh: trimesh.Trimesh,
+    floor_y: float,
+    *,
+    margin_m: float = 0.03,
+) -> trimesh.Trimesh:
+    """Drop the floor's lower skin and keep the object's closed shell.
+
+    Downward faces near the floor are the second sheet under the walkable
+    surface. Downward faces higher up close the scanned object; removing
+    them leaves the voxel walls standing as loose plates.
+    """
+    if len(mesh.faces) == 0:
+        return mesh
+
+    underside = (mesh.face_normals[:, 1] < 0.0) & (
+        mesh.triangles_center[:, 1] < floor_y + margin_m
+    )
+    if not bool(np.any(~underside)):
+        msg = "No faces remain after dropping the floor underside"
+        raise RuntimeError(msg)
+
+    cropped = trimesh.Trimesh(
+        vertices=mesh.vertices,
+        faces=mesh.faces[~underside],
+        process=False,
+    )
+    colors = getattr(mesh.visual, "vertex_colors", None)
+    if colors is not None and len(colors) == len(mesh.vertices):
+        cropped.visual.vertex_colors = np.asarray(colors)
+    cropped.remove_unreferenced_vertices()
+    return cropped
+
+
+def smooth_above_floor(
+    mesh: trimesh.Trimesh,
+    floor_y: float,
+    *,
+    band_m: float = 0.02,
+    iterations: int = 16,
+    lamb: float = 0.45,
+) -> trimesh.Trimesh:
+    """Round the object. Vertices on the floor sheet stay where they are."""
+    if len(mesh.vertices) == 0:
+        return mesh
+
+    smoothed = mesh.copy()
+    neighbors = smoothed.vertex_neighbors
+    verts = np.asarray(smoothed.vertices, dtype=np.float64).copy()
+    free = verts[:, 1] > floor_y + band_m
+    for _ in range(iterations):
+        updated = verts.copy()
+        for index in np.flatnonzero(free):
+            ring = neighbors[index]
+            if len(ring) == 0:
+                continue
+            centroid = verts[ring].mean(axis=0)
+            updated[index] = verts[index] + lamb * (centroid - verts[index])
+        verts = updated
+    smoothed.vertices = verts
+    return smoothed
+
+
+def append_zone_floor_square(
+    mesh: trimesh.Trimesh,
+    *,
+    center: np.ndarray,
+    size_m: float,
+    floor_y: float,
+) -> trimesh.Trimesh:
+    """Lay a square of the capture zone under the floor so pits show the square."""
+    if len(mesh.faces) == 0:
+        return mesh
+
+    heights = mesh.vertices[:, 1]
+    on_floor = (heights >= floor_y) & (heights < floor_y + 0.01)
+    if bool(np.any(on_floor)):
+        support_y = float(np.median(heights[on_floor]))
+    else:
+        support_y = float(floor_y)
+    y = support_y - 0.001
+    half = float(size_m) / 2.0
+    cx = float(center[0])
+    cz = float(center[2])
+    square_vertices = np.array(
+        [
+            [cx - half, y, cz - half],
+            [cx + half, y, cz - half],
+            [cx + half, y, cz + half],
+            [cx - half, y, cz + half],
+        ],
+        dtype=np.float64,
+    )
+    square_faces = np.array([[0, 3, 1], [1, 3, 2]], dtype=np.int64)
+    offset = len(mesh.vertices)
+    vertices = np.vstack([mesh.vertices, square_vertices])
+    faces = np.vstack([mesh.faces, square_faces + offset])
+    paved = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+    colors = getattr(mesh.visual, "vertex_colors", None)
+    if colors is not None and len(colors) == len(mesh.vertices):
+        source = np.asarray(colors)
+        pad = np.tile(np.array([255, 255, 255, 255], dtype=np.uint8), (4, 1))
+        paved.visual.vertex_colors = np.vstack([source, pad])
+    return paved
 
 
 def _marching_cubes_mesh(

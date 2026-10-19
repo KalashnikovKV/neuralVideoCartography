@@ -5,8 +5,10 @@ from typing import Optional
 
 import numpy as np
 
+from nvc.constants import DEFAULT_ZONE_SIZE_M
 from nvc.ingest.frames import FrameBatch, VideoFrame
 from nvc.reconstruct.depth import DepthEstimator, depth_to_metric
+from nvc.reconstruct.zone_crop import ZoneCropError
 from nvc.types.config import PipelineConfig
 
 
@@ -186,9 +188,7 @@ def fuse_metric_frames_to_mesh(
     *,
     pose_source: str = "unknown",
 ) -> "trimesh.Trimesh":
-    """Fuse device depth via TSDF when enabled, otherwise point cloud meshing."""
-    from nvc.reconstruct.meshing import pointcloud_to_mesh
-
+    """Fuse device depth into one surface. Open3D TSDF is used only where it is stable."""
     if config.use_tsdf and _tsdf_stable():
         try:
             print("  using metric TSDF fusion...", flush=True)
@@ -200,54 +200,23 @@ def fuse_metric_frames_to_mesh(
                 pose_source=pose_source,
             )
             return mesh
+        except ZoneCropError:
+            raise
         except Exception as exc:
-            print(f"  metric tsdf failed ({exc}); falling back to point cloud", flush=True)
+            print(f"  metric tsdf failed ({exc}); falling back to numpy TSDF", flush=True)
 
-    points, colors = fuse_metric_frames_to_pointcloud(
+    from nvc.reconstruct.tsdf import fuse_metric_depth_tsdf
+
+    print("  fusing numpy TSDF...", flush=True)
+    mesh = fuse_metric_depth_tsdf(
         batch,
         metric,
         poses,
         config,
         pose_source=pose_source,
     )
-    print(f"  metric depth points: {len(points)}", flush=True)
-
-    points, colors = _restrict_to_capture_zone(
-        points,
-        colors,
-        metric,
-        poses,
-        config,
-        pose_source=pose_source,
-    )
-
-    if config.metric_depth_consistency and len(points) > 0:
-        from nvc.reconstruct.carve import filter_metric_points_by_depth_consistency
-        from nvc.reconstruct.meshing import _downsample
-
-        points, colors = _downsample(
-            points,
-            colors,
-            voxel_size=config.voxel_size,
-            max_points=config.max_pointcloud_points,
-        )
-        points, colors = filter_metric_points_by_depth_consistency(
-            points,
-            colors,
-            metric,
-            poses,
-            config,
-            pose_source=pose_source,
-        )
-
-    return pointcloud_to_mesh(
-        points,
-        colors,
-        voxel_size=config.voxel_size,
-        max_points=config.max_pointcloud_points,
-        method="marching_cubes" if config.mesh_method == "auto" else config.mesh_method,
-        config=config,
-    )
+    print(f"  numpy TSDF mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces", flush=True)
+    return mesh
 
 
 def _restrict_to_capture_zone(
@@ -265,30 +234,23 @@ def _restrict_to_capture_zone(
     becomes an unnoticeable bump on a large slab.
     """
     from nvc.reconstruct.zone_crop import (
+        ZoneCropError,
         clip_below_height,
         crop_to_zone,
         estimate_support_height,
-        estimate_zone_center,
     )
 
-    if config.zone_size_m is None:
-        return points, colors
-
-    if config.zone_center_m is not None:
-        center = np.asarray(config.zone_center_m, dtype=np.float64)
-    else:
-        center = estimate_zone_center(
-            metric.depths,
-            poses,
-            metric.intrinsic,
-            z_forward_sign=_z_forward_sign(pose_source),
-        )
+    size_m = DEFAULT_ZONE_SIZE_M
+    center = _resolve_zone_center(metric, poses, config, pose_source=pose_source)
     if center is None:
-        return points, colors
+        raise ZoneCropError("Map zone center is missing; cannot crop to the 80 cm square.")
+    _remember_zone_center(config, center)
 
-    points, colors = crop_to_zone(points, colors, center, config.zone_size_m)
+    points, colors = crop_to_zone(points, colors, center, size_m)
+    if len(points) == 0:
+        raise ZoneCropError(f"No depth samples inside the {size_m:.2f} m map zone.")
     print(
-        f"  zone {config.zone_size_m:.1f}m at "
+        f"  zone {size_m:.2f}m at "
         f"({center[0]:.2f}, {center[1]:.2f}, {center[2]:.2f}): {len(points)} points",
         flush=True,
     )
@@ -301,6 +263,8 @@ def _restrict_to_capture_zone(
             support,
             config.support_clip_margin_m,
         )
+        if len(points) == 0:
+            raise ZoneCropError("Nothing remains above the support surface inside the map zone.")
         print(f"  support surface y={support:.3f}m: {len(points)} points", flush=True)
 
     return points, colors
@@ -329,6 +293,8 @@ def fuse_frames_to_mesh(
                 config,
                 pose_source=pose_source,
             )
+        except ZoneCropError:
+            raise
         except Exception as exc:
             print(f"  tsdf fusion failed ({exc}); falling back", flush=True)
 
@@ -344,6 +310,8 @@ def fuse_frames_to_mesh(
                 config,
                 pose_source=pose_source,
             )
+        except ZoneCropError:
+            raise
         except Exception as exc:
             print(f"  carving failed ({exc}); falling back to point cloud", flush=True)
 
@@ -487,6 +455,11 @@ def _opencv_c2w_from_arkit(c2w_arkit: np.ndarray) -> np.ndarray:
     return converted
 
 
+def _remember_zone_center(config: PipelineConfig, center: np.ndarray) -> None:
+    if config.zone_center_m is None:
+        config.zone_center_m = [float(center[0]), float(center[1]), float(center[2])]
+
+
 def _resolve_zone_center(
     metric: MetricDepthFrames,
     poses: list[np.ndarray],
@@ -565,8 +538,8 @@ def _fuse_metric_frames_tsdf(
     positions = np.array([pose[:3, 3] for pose in poses], dtype=np.float64)
     zone_center = _resolve_zone_center(metric, poses, config, pose_source=pose_source)
 
-    if zone_center is not None and config.zone_size_m is not None:
-        cube_length = float(config.zone_size_m) + 0.5
+    if zone_center is not None:
+        cube_length = DEFAULT_ZONE_SIZE_M + 0.5
         origin = zone_center - cube_length * 0.5
         origin[1] = min(float(origin[1]), float(positions[:, 1].min()) - 0.15)
     else:
@@ -666,52 +639,25 @@ def _crop_mesh_to_capture_zone(
     *,
     pose_source: str,
 ) -> "trimesh.Trimesh":
-    """Apply the same zone/support trimming used for point clouds."""
-    from nvc.reconstruct.zone_crop import estimate_support_height
+    """Cut the mesh down to the map square. The surrounding room is discarded."""
+    from nvc.reconstruct.zone_crop import ZoneCropError, clip_mesh_to_zone
 
-    if config.zone_size_m is None or len(mesh.vertices) == 0 or len(mesh.faces) == 0:
-        return mesh
+    if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
+        raise ZoneCropError("Reconstruction produced an empty mesh.")
 
+    size_m = DEFAULT_ZONE_SIZE_M
     center = _resolve_zone_center(metric, poses, config, pose_source=pose_source)
     if center is None:
-        return mesh
+        raise ZoneCropError("Map zone center is missing; cannot crop to the 80 cm square.")
+    _remember_zone_center(config, center)
 
-    vertices = mesh.vertices
-    half = config.zone_size_m / 2.0
-    face_centroids = vertices[mesh.faces].mean(axis=1)
-    in_zone = (
-        (np.abs(face_centroids[:, 0] - center[0]) <= half)
-        & (np.abs(face_centroids[:, 2] - center[2]) <= half)
-    )
-
-    zone_vertices = vertices[
-        (np.abs(vertices[:, 0] - center[0]) <= half)
-        & (np.abs(vertices[:, 2] - center[2]) <= half)
-    ]
-    support = estimate_support_height(zone_vertices) if len(zone_vertices) > 0 else None
-    if support is not None:
-        in_zone &= face_centroids[:, 1] >= support - config.support_clip_margin_m
-
-    if config.floor_y_m is not None:
-        floor_threshold = config.floor_y_m - config.floor_clip_margin_m
-        in_zone &= face_centroids[:, 1] >= floor_threshold
-
-    kept_faces = mesh.faces[in_zone]
-    if len(kept_faces) == 0:
-        return mesh
-
+    cropped = clip_mesh_to_zone(mesh, center, size_m)
     print(
-        f"  zone {config.zone_size_m:.1f}m at "
+        f"  zone {size_m:.2f}m at "
         f"({center[0]:.2f}, {center[1]:.2f}, {center[2]:.2f}): "
-        f"{len(kept_faces)} faces",
+        f"{len(cropped.faces)} faces",
         flush=True,
     )
-    if support is not None:
-        print(f"  support surface y={support:.3f}m", flush=True)
-
-    cropped = trimesh.Trimesh(vertices=vertices, faces=kept_faces, process=True)
-    if len(mesh.visual.vertex_colors) == len(vertices):
-        cropped.visual.vertex_colors = np.asarray(mesh.visual.vertex_colors)
     return cropped
 
 

@@ -39,14 +39,14 @@ def test_metadata_is_map_zone_accepts_only_map_zone(capture_mode: str, expected:
     assert metadata_is_map_zone(metadata) is expected
 
 
-def test_resolve_zone_size_prefers_anchor() -> None:
+def test_resolve_zone_size_ignores_anchor_size() -> None:
     metadata = CaptureMetadata.model_validate(
         {
             "capture_mode": CAPTURE_MODE_MAP_ZONE,
             "zone_anchor": {"size_m": 0.75, "center": [0, 0, 0]},
         }
     )
-    assert resolve_zone_size_m(metadata) == pytest.approx(0.75)
+    assert resolve_zone_size_m(metadata) == pytest.approx(DEFAULT_ZONE_SIZE_M)
 
 
 def test_resolve_zone_size_map_zone_without_anchor() -> None:
@@ -54,9 +54,9 @@ def test_resolve_zone_size_map_zone_without_anchor() -> None:
     assert resolve_zone_size_m(metadata) == pytest.approx(DEFAULT_ZONE_SIZE_M)
 
 
-def test_resolve_zone_size_unknown_mode_without_anchor_uses_pose_span() -> None:
+def test_resolve_zone_size_without_anchor_stays_80cm() -> None:
     metadata = CaptureMetadata(capture_mode="room_scan")
-    assert resolve_zone_size_m(metadata, pose_span_m=0.8) == pytest.approx(1.3)
+    assert resolve_zone_size_m(metadata, pose_span_m=2.5) == pytest.approx(DEFAULT_ZONE_SIZE_M)
 
 
 def test_tune_config_map_zone_lidar_without_anchor_uses_default_zone(
@@ -96,21 +96,25 @@ def test_build_map_no_autotune_skips_small_zone_tuning(
     metadata_fixture_dir: Path,
 ) -> None:
     from nvc import build_map
+    from nvc.reconstruct.pipeline import ReconstructionError
 
     video = tmp_path / "video.mp4"
     video.write_bytes(b"\x00" * 4096)
     output_dir = tmp_path / "artifact"
     metadata = metadata_fixture_dir / "map_zone_minimal.json"
+    config = PipelineConfig(min_coverage=0.0, max_keyframes=4)
 
-    artifact = build_map(
-        video,
-        output_dir,
-        poses=zone_poses_path,
-        metadata=metadata,
-        config=PipelineConfig(min_coverage=0.0, max_keyframes=4),
-        autotune=False,
-    )
+    with pytest.raises(ReconstructionError):
+        build_map(
+            video,
+            output_dir,
+            poses=zone_poses_path,
+            metadata=metadata,
+            config=config,
+            autotune=False,
+        )
 
-    manifest = json.loads(artifact.manifest_json.read_text(encoding="utf-8"))
-    assert manifest["config"]["small_zone_capture"] is False
-    assert manifest["config"]["depth_near_m"] == pytest.approx(0.3)
+    assert not (output_dir / "map.glb").exists()
+    assert config.small_zone_capture is False
+    assert config.depth_near_m == pytest.approx(0.3)
+    assert config.zone_size_m is None

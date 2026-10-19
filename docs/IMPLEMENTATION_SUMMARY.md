@@ -65,7 +65,7 @@ neuralVideoCartography/
 | Point-cloud fusion + marching cubes | done |
 | Zone + floor crop, fragment clean-up | done |
 | Visual / collision simplify | done (budgets toward Q2/Q3) |
-| Sensor-scale export + centering | centering yes; **legacy 8 m→6 m shrink still present — remove in diploma** |
+| Sensor-scale export + centering | centering yes; extents stay in sensor meters (`geometry_scale` 1.0) |
 | No placeholder on failure | target; must stay fail-only for acceptance |
 
 ### 3.3 Map-zone unification (current uncommitted track)
@@ -82,12 +82,11 @@ neuralVideoCartography/
 
 Aligned with blueprint “during diploma” / TZ F10–F15, F21–F23, Q8–Q9:
 
-1. Remove `_center_and_scale` shrink (extent > 8 m → 6 m); keep sensor meters only  
-2. FastAPI + worker process + job queue  
-3. PostgreSQL (captures, jobs, metrics, file URLs) + object storage for packages  
-4. React SPA: upload, job list with status filter, report, collision walk + source frame  
-5. OpenAPI 3 (bundle with LiDAR depth, status, five-file package, API key, idempotency key)  
-6. Secret-free multi-stage image, Compose (API + worker + DB), GitHub Actions, coverage ≥ **70%**, public URL, Terraform  
+1. FastAPI + worker process + job queue  
+2. PostgreSQL (captures, jobs, metrics, file URLs) + object storage for packages  
+3. React SPA: upload, job list with status filter, report, collision walk + source frame  
+4. OpenAPI 3 (bundle with LiDAR depth, status, five-file package, API key, idempotency key)  
+5. Secret-free multi-stage image, Compose (API + worker + DB), GitHub Actions, coverage ≥ **70%**, public URL, Terraform  
 
 Practice deliverable is **business analysis**, not the finished service.
 
@@ -135,7 +134,7 @@ pytest
 | Poses required | yes |
 | LiDAR primary; monocular config-only | yes |
 | Zone UX in nvc-capture | yes |
-| Sensor meters; no gameplay rescale | diploma target (remove 8→6) |
+| Sensor meters; no gameplay rescale | yes (`center_mesh`, manifest `geometry_scale` 1.0) |
 | Full game / Unreal mandatory / custom depth train | won't |
 | Android acceptance | after diploma |
 

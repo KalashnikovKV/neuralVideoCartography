@@ -10,8 +10,8 @@ Docs: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md) · [IMPLEMEN
 
 | Stage | What exists here |
 |-------|------------------|
-| **Before diploma (now)** | Local CLI / Python API: bundle → five-file package. Poses required. LiDAR primary; monocular only if enabled in config. No cloud upload, no browser viewer in this repo. |
-| **During diploma (planned)** | Same pipeline runs inside a **worker container** behind FastAPI + job queue. Geometry stays in **sensor meters** (legacy large-mesh shrink removed). PostgreSQL + object storage hold jobs and packages. React SPA: upload, job list/status filter, report, walk on `collision.glb` with a source frame beside the mesh. OpenAPI 3, secret-free image, CI (≥70% business-logic coverage), public URL, Terraform. |
+| **Before diploma (now)** | Local CLI / Python API: bundle → five-file package. Poses required. LiDAR primary; monocular only if enabled in config. Geometry stays in **sensor meters** (centered, not rescaled). No cloud upload, no browser viewer in this repo. |
+| **During diploma (planned)** | Same pipeline runs inside a **worker container** behind FastAPI + job queue. PostgreSQL + object storage hold jobs and packages. React SPA: upload, job list/status filter, report, walk on `collision.glb` with a source frame beside the mesh. OpenAPI 3, secret-free image, CI (≥70% business-logic coverage), public URL, Terraform. |
 | **After diploma** | Direct upload from phone; Android in acceptance; textures / LOD / custom depth model. Full game and mandatory Unreal demo stay **out of scope**. |
 
 ## Install
@@ -35,10 +35,9 @@ pip install -e ".[full,dev]"
 ```bash
 nvc build ~/Downloads/capture/video.mp4 \
   --poses ~/Downloads/capture/poses.json \
-  --metadata ~/Downloads/capture/metadata.json \
-  --out ./map_artifact
+  --metadata ~/Downloads/capture/metadata.json
 
-nvc validate ./map_artifact
+nvc validate nvc-results/<date_time>
 ```
 
 `nvc validate` checks the package against quality budgets (see below).
@@ -67,7 +66,7 @@ print(artifact.report.status)
 
 ## Capture contract (map zone)
 
-Default zone: **80×80 cm** (`capture_mode: "map_zone"`, `DEFAULT_ZONE_SIZE_M = 0.8`). Zone size is configurable; larger zones cost more compute. Soft horizontal span limit for acceptance: **≤ 0.92 m**.
+The map square is always **80×80 cm** (`DEFAULT_ZONE_SIZE_M = 0.8`). A larger square saved by the phone is not used.
 
 | File | Role |
 |------|------|
@@ -94,8 +93,7 @@ Rules aligned with the diploma spec:
 
 - No correct poses → build **fails** (no heuristic trajectory).
 - Reconstruction failure → **`fail`**; never substitute a placeholder room.
-- Export in **sensor meters**; mesh may be **centered** (recorded in manifest). Gameplay character scale is chosen by the importer, not by this pipeline.
-- **Legacy:** if max extent > 8 m, mesh is still scaled to 6 m — **remove this for diploma acceptance**.
+- Export in **sensor meters**. The mesh is centered; the manifest records `centered` and `geometry_scale` 1.0. Gameplay character scale is chosen by the importer, not by this pipeline.
 
 ## Quality budgets (TZ §7, S1/S2 LiDAR)
 

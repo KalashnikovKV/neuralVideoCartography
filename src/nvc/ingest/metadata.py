@@ -182,16 +182,8 @@ def resolve_zone_size_m(
     *,
     pose_span_m: Optional[float] = None,
 ) -> float:
-    """Resolve horizontal crop size from anchor, capture mode, or pose span."""
-    if metadata is not None and metadata.zone_anchor is not None:
-        return float(metadata.zone_anchor.size_m)
-
-    if metadata_is_map_zone(metadata):
-        return DEFAULT_ZONE_SIZE_M
-
-    if pose_span_m is not None:
-        return max(1.0, pose_span_m + 0.5)
-
+    """The map square is always 80×80 cm."""
+    del metadata, pose_span_m
     return DEFAULT_ZONE_SIZE_M
 
 
@@ -242,9 +234,9 @@ def tune_config_for_capture(
                 "zone anchor "
                 f"({anchor.center[0]:.2f}, {anchor.center[1]:.2f}, {anchor.center[2]:.2f})"
             )
-        if config.zone_size_m is None:
-            updates["zone_size_m"] = anchor.size_m
-            notes.append(f"zone size {anchor.size_m:.1f}m from app")
+        if config.zone_size_m is None and "zone_size_m" not in updates:
+            updates["zone_size_m"] = DEFAULT_ZONE_SIZE_M
+            notes.append(f"zone crop {DEFAULT_ZONE_SIZE_M:.1f}m")
 
     has_metric_depth = (
         metadata is not None and metadata.depth is not None and metadata.depth.available
@@ -270,6 +262,7 @@ def tune_config_for_capture(
             updates["voxel_closing_iterations"] = METRIC_DEPTH_VOXEL_CLOSING
 
     pose_span_m = estimate_pose_horizontal_span_m(poses_path)
+    _apply_zone_size(updates, config, metadata, pose_span_m, notes)
     if not is_small_zone_capture(metadata, pose_span_m):
         if updates:
             return config.model_copy(update=updates), notes
@@ -279,10 +272,8 @@ def tune_config_for_capture(
 
     if has_metric_depth:
         auto_depth_far = METRIC_DEPTH_FAR_M
-        _apply_zone_size(updates, config, metadata, zone_span_m, notes)
     else:
         auto_depth_far = min(2.0, max(1.0, zone_span_m * 1.2 + 0.25))
-        _apply_zone_size(updates, config, metadata, zone_span_m, notes)
 
     if config.depth_far_m == defaults.depth_far_m:
         updates["depth_far_m"] = auto_depth_far

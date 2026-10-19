@@ -43,6 +43,10 @@ def test_export_artifact_writes_expected_files(tmp_path: Path) -> None:
 
     assert manifest["schema_version"] == "1.0.0"
     assert manifest["reconstruction_method"] == "metric_depth_fusion"
+    assert manifest["units"] == "meters"
+    assert manifest["up_axis"] == "Y"
+    assert manifest["centered"] is True
+    assert manifest["geometry_scale"] == 1.0
     assert set(manifest["files"]) == {"map", "collision", "bounds", "report"}
     assert "checksums" in manifest
     assert bounds["up_axis"] == "Y"

@@ -200,7 +200,7 @@ def test_tune_config_reads_zone_anchor(
     )
 
     assert config.zone_center_m == pytest.approx([0.43, -0.71, -0.58])
-    assert config.zone_size_m == pytest.approx(1.0)
+    assert config.zone_size_m == pytest.approx(0.8)
     assert any("zone anchor" in note for note in notes)
 
 
