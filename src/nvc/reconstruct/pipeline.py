@@ -24,11 +24,16 @@ from nvc.reconstruct.fusion import (
 from nvc.constants import DEFAULT_ZONE_SIZE_M
 from nvc.reconstruct.meshing import (
     append_zone_floor_square,
+    cap_straight_holes,
     cleanup_mesh,
+    clip_mesh_above,
     dominant_floor_y,
     drop_downward_faces,
     drop_floor_underside,
+    fill_gap_above_square,
+    scene_clip_y,
     smooth_above_floor,
+    zone_square_y,
 )
 from nvc.reconstruct.poses import (
     PosesRequiredError,
@@ -171,7 +176,14 @@ def _reconstruct_from_frames(
             )
     floor_y = dominant_floor_y(mesh)
     mesh = _clip_to_map_zone(mesh, config)
-    mesh = _lay_zone_floor(mesh, config, floor_y)
+    clip_y = scene_clip_y(mesh, floor_y)
+    before = len(mesh.faces)
+    mesh = clip_mesh_above(mesh, clip_y)
+    _log(f"  cut below the scene: {before} -> {len(mesh.faces)} faces")
+    before = len(mesh.faces)
+    mesh = cap_straight_holes(mesh)
+    _log(f"  straight hole caps: {before} -> {len(mesh.faces)} faces")
+    mesh = _lay_zone_floor(mesh, config, floor_y if floor_y is not None else clip_y)
     mesh = center_mesh(mesh)
     _log(f"[4/4] mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces")
     return mesh, method
@@ -227,8 +239,10 @@ def _lay_zone_floor(
     config: PipelineConfig,
     floor_y: float | None,
 ) -> trimesh.Trimesh:
-    """Put the capture-zone square just under the floor."""
-    if len(mesh.faces) == 0:
+    """Put the capture-zone square under the scene and close the gap above it."""
+    if len(mesh.faces) == 0 or not config.safety_square:
+        if not config.safety_square:
+            _log("  zone floor square off")
         return mesh
     if floor_y is None:
         floor_y = float(mesh.bounds[0, 1])
@@ -244,8 +258,18 @@ def _lay_zone_floor(
             ]
         )
     size_m = DEFAULT_ZONE_SIZE_M
+    square_y = zone_square_y(mesh, floor_y)
+    before = len(mesh.faces)
+    mesh = fill_gap_above_square(mesh, square_y)
+    _log(f"  gap down to the square: {before} -> {len(mesh.faces)} faces")
     _log(f"  zone floor square {size_m:.2f} m")
-    return append_zone_floor_square(mesh, center=center, size_m=size_m, floor_y=floor_y)
+    return append_zone_floor_square(
+        mesh,
+        center=center,
+        size_m=size_m,
+        floor_y=floor_y,
+        square_y=square_y,
+    )
 
 
 def _clip_to_map_zone(mesh: trimesh.Trimesh, config: PipelineConfig) -> trimesh.Trimesh:

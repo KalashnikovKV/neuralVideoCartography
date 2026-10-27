@@ -171,24 +171,447 @@ def smooth_above_floor(
     return smoothed
 
 
+_FLOOR_SQUARE_GAP_M = 0.01
+
+
+def scene_clip_y(mesh: trimesh.Trimesh, floor_y: float | None) -> float:
+    """Plane just under the scanned floor. Geometry below it is dangling noise."""
+    heights = mesh.vertices[:, 1]
+    if floor_y is None:
+        floor_y = float(np.percentile(heights, 20))
+    band = (heights >= floor_y - 0.03) & (heights <= floor_y + 0.05)
+    if int(np.count_nonzero(band)) < 4:
+        return float(np.min(heights))
+    return float(np.min(heights[band])) - 0.002
+
+
+def clip_mesh_above(mesh: trimesh.Trimesh, y_min: float) -> trimesh.Trimesh:
+    """Keep the scene above ``y_min`` and cut triangles that cross the plane."""
+    if len(mesh.faces) == 0:
+        return mesh
+
+    colors = getattr(mesh.visual, "vertex_colors", None)
+    source = np.asarray(colors) if colors is not None and len(colors) == len(mesh.vertices) else None
+    kept_vertices: list[np.ndarray] = []
+    kept_colors: list[np.ndarray] = []
+    index_of: dict[int, int] = {}
+    faces: list[list[int]] = []
+
+    def add_vertex(position: np.ndarray, color: np.ndarray | None) -> int:
+        kept_vertices.append(np.asarray(position, dtype=np.float64))
+        if color is not None:
+            kept_colors.append(color)
+        return len(kept_vertices) - 1
+
+    def reuse(index: int) -> int:
+        found = index_of.get(index)
+        if found is not None:
+            return found
+        color = source[index] if source is not None else None
+        found = add_vertex(mesh.vertices[index], color)
+        index_of[index] = found
+        return found
+
+    for face in mesh.faces:
+        polygon = _clip_triangle_above(mesh.vertices[face], face, float(y_min))
+        if len(polygon) < 3:
+            continue
+        ids = []
+        for point, origin in polygon:
+            if origin is None:
+                color = _cut_color(
+                    mesh.vertices[face],
+                    source[face] if source is not None else None,
+                    point,
+                )
+                ids.append(add_vertex(point, color))
+            else:
+                ids.append(reuse(int(origin)))
+        for corner in range(1, len(ids) - 1):
+            faces.append([ids[0], ids[corner], ids[corner + 1]])
+
+    if not faces:
+        return mesh
+    clipped = trimesh.Trimesh(
+        vertices=np.vstack(kept_vertices),
+        faces=np.asarray(faces, dtype=np.int64),
+        process=False,
+    )
+    if source is not None and len(kept_colors) == len(kept_vertices):
+        clipped.visual.vertex_colors = np.vstack(kept_colors)
+    clipped.remove_unreferenced_vertices()
+    return clipped
+
+
+def cap_straight_holes(mesh: trimesh.Trimesh, *, max_span_m: float = 0.4) -> trimesh.Trimesh:
+    """Close lidar holes with straight triangles across the opening.
+
+    The outer rim of the map stays open. The patch uses the rim vertices as
+    they are and does not pull them down.
+    """
+    current = mesh
+    for _ in range(3):
+        capped = _cap_holes_once(current, max_span_m)
+        if capped is current:
+            break
+        current = capped
+    return current
+
+
+def _cap_holes_once(mesh: trimesh.Trimesh, max_span_m: float) -> trimesh.Trimesh:
+    if len(mesh.faces) < 3:
+        return mesh
+    loops = _boundary_loops(mesh)
+    if len(loops) < 2:
+        return mesh
+    spans = [_loop_span_m(loop, mesh.vertices) for loop in loops]
+    outer = int(np.argmax(spans))
+    boundary = _directed_boundary(mesh)
+    colors = _vertex_colors(mesh)
+    caps: list[list[int]] = []
+    extra: list[np.ndarray] = []
+    extra_colors: list[np.ndarray] = []
+    for index, loop in enumerate(loops):
+        if index == outer or spans[index] > max_span_m:
+            continue
+        faces, center = _straight_cap(loop, mesh.vertices, boundary)
+        if center is not None:
+            center_index = len(mesh.vertices) + len(extra)
+            extra.append(center)
+            faces = [[center_index if vertex < 0 else vertex for vertex in face] for face in faces]
+            if colors is not None:
+                extra_colors.append(_mean_color(colors[np.asarray(loop, dtype=np.int64)]))
+        caps.extend(faces)
+    if not caps:
+        return mesh
+    capped = mesh.copy()
+    if extra:
+        capped.vertices = np.vstack([capped.vertices, np.asarray(extra, dtype=np.float64)])
+    capped.faces = np.vstack([capped.faces, np.asarray(caps, dtype=np.int64)])
+    if colors is not None and extra_colors:
+        capped.visual.vertex_colors = np.vstack([colors, np.asarray(extra_colors, dtype=np.uint8)])
+    return capped
+
+
+def _clip_triangle_above(
+    corners: np.ndarray,
+    face: np.ndarray,
+    y_min: float,
+) -> list[tuple[np.ndarray, int | None]]:
+    """Sutherland–Hodgman. ``None`` marks a new point on the cut."""
+    polygon: list[tuple[np.ndarray, int | None]] = [
+        (np.asarray(corners[index], dtype=np.float64), int(face[index])) for index in range(3)
+    ]
+    kept: list[tuple[np.ndarray, int | None]] = []
+    for index, (current, slot) in enumerate(polygon):
+        previous, _prev_slot = polygon[index - 1]
+        prev_in = float(previous[1]) >= y_min
+        curr_in = float(current[1]) >= y_min
+        if curr_in:
+            if not prev_in:
+                kept.append((_cross_plane(previous, current, y_min), None))
+            kept.append((current, slot))
+        elif prev_in:
+            kept.append((_cross_plane(previous, current, y_min), None))
+    return kept
+
+
+def _cross_plane(start: np.ndarray, end: np.ndarray, y_min: float) -> np.ndarray:
+    delta = float(end[1] - start[1])
+    if abs(delta) < 1e-12:
+        return start.copy()
+    weight = (y_min - float(start[1])) / delta
+    return start + weight * (end - start)
+
+
+def _cut_color(
+    corners: np.ndarray,
+    colors: np.ndarray | None,
+    point: np.ndarray,
+) -> np.ndarray | None:
+    if colors is None:
+        return None
+    # Barycentric against the original triangle, then clip to the segment ends.
+    for index in range(3):
+        start = corners[index - 1]
+        end = corners[index]
+        direction = end - start
+        length = float(np.dot(direction, direction))
+        if length < 1e-16:
+            continue
+        weight = float(np.dot(point - start, direction) / length)
+        if 0.0 - 1e-4 <= weight <= 1.0 + 1e-4 and np.linalg.norm(start + weight * direction - point) < 1e-5:
+            weight = float(np.clip(weight, 0.0, 1.0))
+            mixed = (1.0 - weight) * colors[index - 1].astype(np.float64) + weight * colors[index].astype(np.float64)
+            return np.clip(np.rint(mixed), 0, 255).astype(np.uint8)
+    return colors[0]
+
+
+def _boundary_loops(mesh: trimesh.Trimesh) -> list[list[int]]:
+    import networkx as nx
+    from trimesh.grouping import group_rows
+
+    groups = group_rows(mesh.edges_sorted, require_count=1)
+    if len(groups) < 3:
+        return []
+    edges = np.asarray(mesh.edges[groups], dtype=np.int64)
+    graph = nx.Graph()
+    graph.add_edges_from(edges.tolist())
+    return [list(cycle) for cycle in nx.cycle_basis(graph) if len(cycle) >= 3]
+
+
+def _directed_boundary(mesh: trimesh.Trimesh) -> set[tuple[int, int]]:
+    from trimesh.grouping import group_rows
+
+    groups = group_rows(mesh.edges_sorted, require_count=1)
+    edges = np.asarray(mesh.edges[groups], dtype=np.int64)
+    return {(int(start), int(end)) for start, end in edges}
+
+
+def _loop_span_m(loop: list[int], vertices: np.ndarray) -> float:
+    points = vertices[np.asarray(loop, dtype=np.int64)][:, [0, 2]]
+    return float(max(np.ptp(points[:, 0]), np.ptp(points[:, 1])))
+
+
+def _straight_cap(
+    loop: list[int],
+    vertices: np.ndarray,
+    boundary: set[tuple[int, int]],
+) -> tuple[list[list[int]], np.ndarray | None]:
+    """Close one opening with straight edges. A negative index is a new center vertex."""
+    polygon = list(loop)
+    if _follows_boundary(polygon, boundary) is True:
+        polygon.reverse()
+    faces = _ear_clip(polygon, vertices)
+    if not faces:
+        flipped = _ear_clip(list(reversed(polygon)), vertices)
+        faces = [face[::-1] for face in flipped]
+    if faces:
+        return faces, None
+    center = _fan_center(polygon, vertices)
+    if center is None:
+        return [], None
+    count = len(polygon)
+    fan = [[polygon[index], polygon[(index + 1) % count], -1] for index in range(count)]
+    return fan, center
+
+
+def _fan_center(loop: list[int], vertices: np.ndarray) -> np.ndarray | None:
+    """Middle of the opening, only when that point lies inside the rim."""
+    points = vertices[np.asarray(loop, dtype=np.int64)]
+    center = points.mean(axis=0)
+    if not _inside_xz(center, loop, vertices):
+        return None
+    return center
+
+
+def _inside_xz(point: np.ndarray, loop: list[int], vertices: np.ndarray) -> bool:
+    x = float(point[0])
+    z = float(point[2])
+    inside = False
+    count = len(loop)
+    for index in range(count):
+        start = vertices[loop[index]]
+        end = vertices[loop[(index + 1) % count]]
+        z1, z2 = float(start[2]), float(end[2])
+        if (z1 > z) == (z2 > z):
+            continue
+        x_cross = float(start[0]) + (z - z1) / (z2 - z1) * (float(end[0]) - float(start[0]))
+        if x < x_cross:
+            inside = not inside
+    return inside
+
+
+def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
+    colors = getattr(mesh.visual, "vertex_colors", None)
+    if colors is None or len(colors) != len(mesh.vertices):
+        return None
+    return np.asarray(colors)
+
+
+def _mean_color(colors: np.ndarray) -> np.ndarray:
+    mixed = np.mean(colors.astype(np.float64), axis=0)
+    return np.clip(np.rint(mixed), 0, 255).astype(np.uint8)
+
+
+def _follows_boundary(loop: list[int], boundary: set[tuple[int, int]]) -> bool | None:
+    forward = 0
+    backward = 0
+    count = len(loop)
+    for index in range(count):
+        start = loop[index]
+        end = loop[(index + 1) % count]
+        if (start, end) in boundary:
+            forward += 1
+        if (end, start) in boundary:
+            backward += 1
+    if forward == 0 and backward == 0:
+        return None
+    return forward >= backward
+
+
+def _ear_clip(polygon: list[int], vertices: np.ndarray) -> list[list[int]]:
+    shape = list(polygon)
+    turn = 1.0 if _xz_area(shape, vertices) >= 0.0 else -1.0
+    faces: list[list[int]] = []
+    guard = 0
+    while len(shape) > 3 and guard < len(polygon) * 2:
+        guard += 1
+        clipped = False
+        for index in range(len(shape)):
+            prev = shape[index - 1]
+            current = shape[index]
+            nxt = shape[(index + 1) % len(shape)]
+            if abs(_xz_cross(prev, current, nxt, vertices)) <= 1e-9:
+                del shape[index]
+                clipped = True
+                break
+            if not _is_ear(prev, current, nxt, shape, vertices, turn):
+                continue
+            faces.append([prev, current, nxt])
+            del shape[index]
+            clipped = True
+            break
+        if not clipped:
+            return []
+    if len(shape) != 3:
+        return []
+    faces.append(list(shape))
+    return faces
+
+
+def _is_ear(
+    prev: int,
+    current: int,
+    nxt: int,
+    polygon: list[int],
+    vertices: np.ndarray,
+    turn: float,
+) -> bool:
+    if turn * _xz_cross(prev, current, nxt, vertices) <= 1e-12:
+        return False
+    for index in polygon:
+        if index in (prev, current, nxt):
+            continue
+        if _point_in_triangle(index, prev, current, nxt, vertices, turn):
+            return False
+    return True
+
+
+def _point_in_triangle(
+    point: int,
+    a: int,
+    b: int,
+    c: int,
+    vertices: np.ndarray,
+    turn: float,
+) -> bool:
+    return (
+        turn * _xz_cross(a, b, point, vertices) > 1e-12
+        and turn * _xz_cross(b, c, point, vertices) > 1e-12
+        and turn * _xz_cross(c, a, point, vertices) > 1e-12
+    )
+
+
+def _xz_area(loop: list[int], vertices: np.ndarray) -> float:
+    total = 0.0
+    for index in range(len(loop)):
+        start = vertices[loop[index]]
+        end = vertices[loop[(index + 1) % len(loop)]]
+        total += float(start[0] * end[2] - end[0] * start[2])
+    return total
+
+
+def _xz_cross(a: int, b: int, c: int, vertices: np.ndarray) -> float:
+    ax, az = float(vertices[a, 0]), float(vertices[a, 2])
+    bx, bz = float(vertices[b, 0]), float(vertices[b, 2])
+    cx, cz = float(vertices[c, 0]), float(vertices[c, 2])
+    return (bx - ax) * (cz - az) - (bz - az) * (cx - ax)
+
+
+def zone_square_y(mesh: trimesh.Trimesh, floor_y: float, gap_m: float = _FLOOR_SQUARE_GAP_M) -> float:
+    """Safety square sits under the lowest kept vertex, not on the same plane."""
+    lowest = min(float(np.min(mesh.vertices[:, 1])), float(floor_y))
+    return lowest - float(gap_m)
+
+
+def fill_gap_above_square(
+    mesh: trimesh.Trimesh,
+    square_y: float,
+) -> trimesh.Trimesh:
+    """Drop the outer rim straight down onto the safety square.
+
+    The wall closes the empty gap between the map and the square. Interior
+    holes stay as they are: those are already capped across the opening.
+    """
+    if len(mesh.faces) == 0:
+        return mesh
+    loops = _boundary_loops(mesh)
+    if not loops:
+        return mesh
+    spans = [_loop_span_m(loop, mesh.vertices) for loop in loops]
+    loop = list(loops[int(np.argmax(spans))])
+    if _follows_boundary(loop, _directed_boundary(mesh)) is False:
+        loop.reverse()
+
+    colors = _vertex_colors(mesh)
+    base = len(mesh.vertices)
+    down_of: dict[int, int] = {}
+    extra: list[np.ndarray] = []
+    extra_colors: list[np.ndarray] = []
+    for index in loop:
+        if float(mesh.vertices[index, 1]) <= square_y + 1e-4:
+            down_of[index] = index
+            continue
+        down_of[index] = base + len(extra)
+        point = np.asarray(mesh.vertices[index], dtype=np.float64).copy()
+        point[1] = float(square_y)
+        extra.append(point)
+        if colors is not None:
+            extra_colors.append(np.asarray(colors[index]))
+
+    faces: list[list[int]] = []
+    count = len(loop)
+    for index in range(count):
+        start = loop[index]
+        end = loop[(index + 1) % count]
+        start_down = down_of[start]
+        end_down = down_of[end]
+        if start_down == start and end_down == end:
+            continue
+        if start_down == start:
+            faces.append([start, end_down, end])
+        elif end_down == end:
+            faces.append([start, start_down, end])
+        else:
+            faces.append([start, end_down, end])
+            faces.append([start, start_down, end_down])
+    if not faces:
+        return mesh
+
+    filled = mesh.copy()
+    if extra:
+        filled.vertices = np.vstack([filled.vertices, np.asarray(extra, dtype=np.float64)])
+    filled.faces = np.vstack([filled.faces, np.asarray(faces, dtype=np.int64)])
+    if colors is not None and extra_colors:
+        filled.visual.vertex_colors = np.vstack([colors, np.asarray(extra_colors, dtype=np.uint8)])
+    return filled
+
+
 def append_zone_floor_square(
     mesh: trimesh.Trimesh,
     *,
     center: np.ndarray,
     size_m: float,
     floor_y: float,
+    gap_m: float = _FLOOR_SQUARE_GAP_M,
+    square_y: float | None = None,
 ) -> trimesh.Trimesh:
-    """Lay a square of the capture zone under the floor so pits show the square."""
+    """Lay the zone square strictly under the scene, never on the same plane."""
     if len(mesh.faces) == 0:
         return mesh
 
-    heights = mesh.vertices[:, 1]
-    on_floor = (heights >= floor_y) & (heights < floor_y + 0.01)
-    if bool(np.any(on_floor)):
-        support_y = float(np.median(heights[on_floor]))
-    else:
-        support_y = float(floor_y)
-    y = support_y - 0.001
+    y = float(square_y) if square_y is not None else zone_square_y(mesh, floor_y, gap_m)
     half = float(size_m) / 2.0
     cx = float(center[0])
     cz = float(center[2])

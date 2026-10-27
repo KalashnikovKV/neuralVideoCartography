@@ -49,6 +49,10 @@ class PipelineConfig(BaseModel):
     metric_depth_consistency: bool = Field(default=True)
     metric_consistency_tolerance_m: float = Field(default=0.04, gt=0.0, le=0.2)
     metric_min_consistent_views: int = Field(default=2, ge=1, le=8)
+    safety_square: bool = Field(
+        default=True,
+        description="White square under the map. Turn off from the capture app.",
+    )
 
 
 class PipelineInput(BaseModel):

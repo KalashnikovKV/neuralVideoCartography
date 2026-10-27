@@ -148,3 +148,19 @@ def test_zone_anchor_default_size_m_is_0_8() -> None:
     ).zone_anchor
     assert anchor is not None
     assert anchor.size_m == pytest.approx(0.8)
+
+
+def test_capture_can_turn_the_safety_square_off() -> None:
+    tuned, notes = tune_config_for_capture(
+        PipelineConfig(),
+        metadata=CaptureMetadata(safety_square=False),
+    )
+
+    assert tuned.safety_square is False
+    assert "safety square off" in notes
+
+
+def test_missing_safety_square_keeps_the_square_on() -> None:
+    tuned, _notes = tune_config_for_capture(PipelineConfig(), metadata=CaptureMetadata())
+
+    assert tuned.safety_square is True

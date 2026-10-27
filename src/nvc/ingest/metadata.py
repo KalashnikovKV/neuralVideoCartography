@@ -105,6 +105,7 @@ class CaptureMetadata(BaseModel):
     floor_plane: Optional[FloorPlaneMetadata] = None
     depth: Optional[DepthMetadata] = None
     zone_anchor: Optional[ZoneAnchorMetadata] = None
+    safety_square: Optional[bool] = None
 
     model_config = {"extra": "ignore"}
 
@@ -225,6 +226,15 @@ def tune_config_for_capture(
         if config.floor_y_m is None:
             updates["floor_y_m"] = metadata.floor_plane.y
             notes.append(f"floor y={metadata.floor_plane.y:.3f}m")
+
+    if (
+        metadata is not None
+        and metadata.safety_square is not None
+        and config.safety_square == defaults.safety_square
+    ):
+        updates["safety_square"] = metadata.safety_square
+        if not metadata.safety_square:
+            notes.append("safety square off")
 
     if metadata is not None and metadata.zone_anchor is not None:
         anchor = metadata.zone_anchor

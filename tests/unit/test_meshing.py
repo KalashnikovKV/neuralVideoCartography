@@ -3,10 +3,14 @@ import trimesh
 
 from nvc.reconstruct.meshing import (
     append_zone_floor_square,
+    cap_straight_holes,
+    clip_mesh_above,
     dominant_floor_y,
     drop_downward_faces,
     drop_floor_underside,
+    fill_gap_above_square,
     pointcloud_to_mesh,
+    scene_clip_y,
     smooth_above_floor,
 )
 
@@ -135,8 +139,83 @@ def test_zone_floor_square_matches_the_capture_zone_and_sits_under_the_floor() -
     added = paved.vertices[-4:]
     assert abs(float(added[:, 0].max() - added[:, 0].min()) - 0.8) < 1e-6
     assert abs(float(added[:, 2].max() - added[:, 2].min()) - 0.8) < 1e-6
-    assert float(added[:, 1].max()) < 0.0
+    assert float(added[:, 1].max()) <= -0.01 + 1e-6
+    assert float(paved.vertices[:-4, 1].min()) >= float(added[:, 1].max()) + 0.009
     assert abs(float(added[:, 0].mean()) - 1.0) < 1e-6
     assert abs(float(added[:, 2].mean()) + 2.0) < 1e-6
     assert float(paved.face_normals[-1, 1]) > 0.5
     assert np.all(paved.visual.vertex_colors[-4:, :3] == 255)
+
+
+def test_safety_square_off_leaves_the_mesh_alone() -> None:
+    from nvc.reconstruct.pipeline import _lay_zone_floor
+    from nvc.types.config import PipelineConfig
+
+    floor = _sheet(0.0, normal_up=True)
+    laid = _lay_zone_floor(floor, PipelineConfig(safety_square=False), 0.0)
+
+    assert len(laid.faces) == len(floor.faces)
+    assert len(laid.vertices) == len(floor.vertices)
+
+
+def test_gap_under_the_map_is_filled_down_to_the_square() -> None:
+    floor = _sheet(0.0, normal_up=True, scale=0.2)
+    square_y = -0.01
+    filled = fill_gap_above_square(floor, square_y)
+    paved = append_zone_floor_square(
+        filled,
+        center=np.zeros(3),
+        size_m=0.8,
+        floor_y=0.0,
+        square_y=square_y,
+    )
+
+    tops = paved.vertices[np.isclose(paved.vertices[:, 1], 0.0)]
+    at_square = paved.vertices[np.isclose(paved.vertices[:, 1], square_y)]
+    assert len(tops) == 4
+    for top in tops:
+        distance = np.linalg.norm(at_square[:, [0, 2]] - top[[0, 2]], axis=1)
+        assert np.any(distance < 1e-6)
+    assert np.allclose(paved.vertices[-4:, 1], square_y)
+    wall_normals = paved.face_normals[len(floor.faces) : -2]
+    centers = paved.triangles_center[len(floor.faces) : -2]
+    assert len(wall_normals) > 0
+    assert np.all(np.abs(wall_normals[:, 1]) < 0.1)
+    outward = np.sum(wall_normals[:, [0, 2]] * centers[:, [0, 2]], axis=1)
+    assert np.all(outward > 0.0)
+
+
+def test_geometry_below_the_square_is_cut_away() -> None:
+    floor = _sheet(0.0, normal_up=True)
+    tip = len(floor.vertices)
+    verts = np.vstack([floor.vertices, [[0.0, -0.2, 0.0]]])
+    faces = np.vstack([floor.faces, [[tip, 0, 1]]])
+    mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+
+    clipped = clip_mesh_above(mesh, scene_clip_y(mesh, 0.0))
+
+    assert float(clipped.vertices[:, 1].min()) > -0.05
+    assert not np.any(np.isclose(clipped.vertices[:, 1], -0.2))
+
+
+def test_straight_cap_closes_an_interior_hole_and_leaves_the_rim() -> None:
+    xs = np.linspace(-0.2, 0.2, 5)
+    zs = np.linspace(-0.2, 0.2, 5)
+    index = {(i, j): i * 5 + j for i in range(5) for j in range(5)}
+    verts = [[x, 0.0, z] for x in xs for z in zs]
+    faces = []
+    for i in range(4):
+        for j in range(4):
+            if i == 2 and j == 2:
+                continue
+            a, b = index[i, j], index[i + 1, j]
+            c, d = index[i + 1, j + 1], index[i, j + 1]
+            faces.append([a, d, b])
+            faces.append([b, d, c])
+    floor = trimesh.Trimesh(vertices=np.array(verts), faces=np.array(faces), process=False)
+
+    capped = cap_straight_holes(floor, max_span_m=0.2)
+
+    assert len(capped.faces) > len(floor.faces)
+    hole = [index[2, 2], index[3, 2], index[3, 3], index[2, 3]]
+    assert np.allclose(capped.vertices[hole, 1], 0.0)

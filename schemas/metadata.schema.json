@@ -76,6 +76,10 @@
         "locked_at_recording_start": { "type": "boolean" }
       },
       "additionalProperties": true
+    },
+    "safety_square": {
+      "type": "boolean",
+      "description": "When false, the map build omits the white square under the zone."
     }
   }
 }
