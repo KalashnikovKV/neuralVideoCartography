@@ -19,5 +19,8 @@ def test_simplify_mesh_collision_budget() -> None:
     mesh = trimesh.creation.icosphere(subdivisions=4)
     config = PipelineConfig(max_triangles=10_000, collision_triangle_ratio=0.25)
     result = simplify_mesh(mesh, config)
-    assert len(result.collision_mesh.faces) <= len(result.visual_mesh.faces)
-    assert len(result.visual_mesh.faces) <= len(mesh.faces)
+    visual_faces = len(result.visual_mesh.faces)
+    collision_faces = len(result.collision_mesh.faces)
+    assert visual_faces <= len(mesh.faces)
+    assert collision_faces <= int(visual_faces * config.collision_triangle_ratio)
+    assert collision_faces >= 100
