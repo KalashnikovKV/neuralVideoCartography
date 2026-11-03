@@ -74,3 +74,12 @@ select = ["E", "F", "I", "UP"]
 "src/nvc/service/schemas.py" = ["UP045"]
 "src/nvc/types/*.py" = ["UP045"]
 "src/nvc/ingest/metadata.py" = ["UP045"]
+
+[tool.pyright]
+# Strict mode floods numpy, trimesh and open3d code with "partially unknown" types those
+# libraries do not declare; standard mode keeps the checks that catch real mistakes.
+include = ["src", "tests"]
+pythonVersion = "3.9"
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "standard"
