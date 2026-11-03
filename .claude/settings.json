@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.venv/**)",
+      "Read(./nvc-results/**)",
+      "Read(./map_artifact/**)",
+      "Read(./**/*.glb)",
+      "Read(./.pytest_cache/**)",
+      "Read(./.ruff_cache/**)",
+      "Read(./**/__pycache__/**)"
+    ],
+    "allow": [
+      "Bash(ruff check)",
+      "Bash(ruff check src tests)",
+      "Bash(ruff format --check src tests)",
+      "Bash(pytest)",
+      "Bash(pytest -q)",
+      "Bash(pytest tests/unit/*)"
+    ]
+  }
+}
