@@ -15,7 +15,7 @@ import hashlib
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional, cast
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
@@ -47,7 +47,9 @@ from nvc.service.storage import LocalStore
 
 SESSION_COOKIE = "nvc_session"
 MAX_ACTIVE_JOBS = 3
-TOO_MANY = {429: {"model": schemas.Problem, "description": "Rate limit or active job quota"}}
+TOO_MANY: dict[int | str, dict[str, Any]] = {
+    429: {"model": schemas.Problem, "description": "Rate limit or active job quota"}
+}
 PACKAGE_FILES = {
     "map.glb": "model/gltf-binary",
     "collision.glb": "model/gltf-binary",
@@ -65,8 +67,12 @@ class Caller:
     kind: str
 
 
-UNAUTHORIZED = {401: {"model": schemas.Problem, "description": "No session and no device key"}}
-NOT_FOUND = {404: {"model": schemas.Problem, "description": "No such job for this caller"}}
+UNAUTHORIZED: dict[int | str, dict[str, Any]] = {
+    401: {"model": schemas.Problem, "description": "No session and no device key"}
+}
+NOT_FOUND: dict[int | str, dict[str, Any]] = {
+    404: {"model": schemas.Problem, "description": "No such job for this caller"}
+}
 
 
 def job_out(row: Any) -> schemas.Job:
@@ -212,7 +218,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/api/session", responses=UNAUTHORIZED)
     def session_info(who: Caller = Depends(caller)) -> schemas.Session:
-        return schemas.Session(kind=who.kind, can_upload=who.kind != OWNER_REFERENCE)
+        kind = cast(Literal["device", "reference"], who.kind)
+        return schemas.Session(kind=kind, can_upload=who.kind != OWNER_REFERENCE)
 
     @app.post(
         "/api/jobs",

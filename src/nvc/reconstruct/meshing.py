@@ -7,6 +7,8 @@ import trimesh
 from scipy import ndimage
 from skimage.measure import marching_cubes
 
+from nvc.reconstruct.visuals import set_vertex_colors, vertex_colors
+
 if TYPE_CHECKING:
     from nvc.types.config import PipelineConfig
 
@@ -91,7 +93,7 @@ def drop_downward_faces(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     cropped = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces[keep], process=False)
     colors = getattr(mesh.visual, "vertex_colors", None)
     if colors is not None and len(colors) == len(mesh.vertices):
-        cropped.visual.vertex_colors = np.asarray(colors)
+        set_vertex_colors(cropped, np.asarray(colors))
     cropped.remove_unreferenced_vertices()
     return cropped
 
@@ -135,7 +137,7 @@ def drop_floor_underside(
     )
     colors = getattr(mesh.visual, "vertex_colors", None)
     if colors is not None and len(colors) == len(mesh.vertices):
-        cropped.visual.vertex_colors = np.asarray(colors)
+        set_vertex_colors(cropped, np.asarray(colors))
     cropped.remove_unreferenced_vertices()
     return cropped
 
@@ -238,7 +240,7 @@ def clip_mesh_above(mesh: trimesh.Trimesh, y_min: float) -> trimesh.Trimesh:
         process=False,
     )
     if source is not None and len(kept_colors) == len(kept_vertices):
-        clipped.visual.vertex_colors = np.vstack(kept_colors)
+        set_vertex_colors(clipped, np.vstack(kept_colors))
     clipped.remove_unreferenced_vertices()
     return clipped
 
@@ -289,7 +291,7 @@ def _cap_holes_once(mesh: trimesh.Trimesh, max_span_m: float) -> trimesh.Trimesh
         capped.vertices = np.vstack([capped.vertices, np.asarray(extra, dtype=np.float64)])
     capped.faces = np.vstack([capped.faces, np.asarray(caps, dtype=np.int64)])
     if colors is not None and extra_colors:
-        capped.visual.vertex_colors = np.vstack([colors, np.asarray(extra_colors, dtype=np.uint8)])
+        set_vertex_colors(capped, np.vstack([colors, np.asarray(extra_colors, dtype=np.uint8)]))
     return capped
 
 
@@ -601,7 +603,7 @@ def fill_gap_above_square(
         filled.vertices = np.vstack([filled.vertices, np.asarray(extra, dtype=np.float64)])
     filled.faces = np.vstack([filled.faces, np.asarray(faces, dtype=np.int64)])
     if colors is not None and extra_colors:
-        filled.visual.vertex_colors = np.vstack([colors, np.asarray(extra_colors, dtype=np.uint8)])
+        set_vertex_colors(filled, np.vstack([colors, np.asarray(extra_colors, dtype=np.uint8)]))
     return filled
 
 
@@ -641,7 +643,7 @@ def append_zone_floor_square(
     if colors is not None and len(colors) == len(mesh.vertices):
         source = np.asarray(colors)
         pad = np.tile(np.array([255, 255, 255, 255], dtype=np.uint8), (4, 1))
-        paved.visual.vertex_colors = np.vstack([source, pad])
+        set_vertex_colors(paved, np.vstack([source, pad]))
     return paved
 
 
@@ -684,7 +686,7 @@ def _marching_cubes_mesh(
     verts += (min_index - pad) * voxel_size
 
     mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
-    mesh.visual.vertex_colors = _nearest_vertex_colors(points, colors, mesh.vertices)
+    set_vertex_colors(mesh, _nearest_vertex_colors(points, colors, mesh.vertices))
     return mesh
 
 
@@ -719,7 +721,7 @@ def _poisson_mesh(
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.triangles, dtype=np.int64)
     result = trimesh.Trimesh(vertices=vertices, faces=faces, process=True)
-    result.visual.vertex_colors = _nearest_vertex_colors(points, colors, result.vertices)
+    set_vertex_colors(result, _nearest_vertex_colors(points, colors, result.vertices))
     return cleanup_mesh(result, smooth=False)
 
 
@@ -797,8 +799,8 @@ def clip_mesh_below_floor(mesh: trimesh.Trimesh, config: PipelineConfig | None) 
         return mesh
 
     cropped = trimesh.Trimesh(vertices=mesh.vertices, faces=kept_faces, process=False)
-    if len(mesh.visual.vertex_colors) == len(mesh.vertices):
-        cropped.visual.vertex_colors = np.asarray(mesh.visual.vertex_colors)
+    if len(vertex_colors(mesh)) == len(mesh.vertices):
+        set_vertex_colors(cropped, vertex_colors(mesh))
     return cropped
 
 

@@ -164,12 +164,15 @@ def _reconstruct_from_frames(
     else:
         mesh = cleanup_mesh(mesh, smooth=False, config=config)
         before = len(mesh.faces)
-        if dominant_floor_y(mesh) is None:
+        floor_level = dominant_floor_y(mesh)
+        if floor_level is None:
             mesh = drop_downward_faces(mesh)
             _log(f"  dropped underside: {before} -> {len(mesh.faces)} faces")
         else:
-            mesh = drop_floor_underside(mesh, dominant_floor_y(mesh))
-            mesh = smooth_above_floor(mesh, dominant_floor_y(mesh))
+            mesh = drop_floor_underside(mesh, floor_level)
+            # Smoothing uses the floor of the mesh after the underside is gone, as before.
+            floor_after = dominant_floor_y(mesh)
+            mesh = smooth_above_floor(mesh, floor_level if floor_after is None else floor_after)
             _log(f"  floor underside removed, object smoothed: {before} -> {len(mesh.faces)} faces")
     floor_y = dominant_floor_y(mesh)
     mesh = _clip_to_map_zone(mesh, config)
@@ -219,6 +222,7 @@ def _load_metric_depth(
     depths: list[np.ndarray] = []
     confidences: list[np.ndarray | None] = []
     for ref in refs:
+        assert ref is not None  # refs without depth returned None above
         depth, confidence = read_depth_frame(bundle, ref)
         depths.append(depth)
         confidences.append(confidence)

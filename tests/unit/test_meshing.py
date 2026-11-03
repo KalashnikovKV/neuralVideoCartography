@@ -13,6 +13,7 @@ from nvc.reconstruct.meshing import (
     scene_clip_y,
     smooth_above_floor,
 )
+from nvc.reconstruct.visuals import set_vertex_colors, vertex_colors
 
 
 def test_pointcloud_to_mesh() -> None:
@@ -54,9 +55,9 @@ def test_flat_floor_survives_meshing() -> None:
 
 def test_drop_downward_faces_keeps_the_top_and_the_walls() -> None:
     box = trimesh.creation.box(extents=(0.4, 0.2, 0.4))
-    box.visual.vertex_colors = np.tile(
-        np.array([200, 40, 40, 255], dtype=np.uint8),
-        (len(box.vertices), 1),
+    set_vertex_colors(
+        box,
+        np.tile(np.array([200, 40, 40, 255], dtype=np.uint8), (len(box.vertices), 1)),
     )
 
     cropped = drop_downward_faces(box)
@@ -64,7 +65,7 @@ def test_drop_downward_faces_keeps_the_top_and_the_walls() -> None:
     assert len(cropped.faces) < len(box.faces)
     assert float(cropped.face_normals[:, 1].min()) >= -1e-6
     assert float(cropped.vertices[:, 1].max()) == 0.1
-    assert len(cropped.visual.vertex_colors) == len(cropped.vertices)
+    assert len(vertex_colors(cropped)) == len(cropped.vertices)
 
 
 def test_drop_downward_faces_rejects_an_underside_only_mesh() -> None:
@@ -101,6 +102,7 @@ def test_floor_underside_goes_and_the_object_shell_stays() -> None:
     mesh = trimesh.util.concatenate([floor_up, floor_down, object_down, object_up])
 
     floor_y = dominant_floor_y(mesh)
+    assert floor_y is not None
     assert floor_y == 0.0
     cropped = drop_floor_underside(mesh, floor_y)
 
@@ -124,9 +126,9 @@ def test_smooth_above_floor_rounds_a_spike_and_keeps_the_floor() -> None:
 
 def test_zone_floor_square_matches_the_capture_zone_and_sits_under_the_floor() -> None:
     floor = _sheet(0.0, normal_up=True, scale=0.2)
-    floor.visual.vertex_colors = np.tile(
-        np.array([180, 70, 60, 255], dtype=np.uint8),
-        (len(floor.vertices), 1),
+    set_vertex_colors(
+        floor,
+        np.tile(np.array([180, 70, 60, 255], dtype=np.uint8), (len(floor.vertices), 1)),
     )
 
     paved = append_zone_floor_square(
@@ -144,7 +146,7 @@ def test_zone_floor_square_matches_the_capture_zone_and_sits_under_the_floor() -
     assert abs(float(added[:, 0].mean()) - 1.0) < 1e-6
     assert abs(float(added[:, 2].mean()) + 2.0) < 1e-6
     assert float(paved.face_normals[-1, 1]) > 0.5
-    assert np.all(paved.visual.vertex_colors[-4:, :3] == 255)
+    assert np.all(vertex_colors(paved)[-4:, :3] == 255)
 
 
 def test_safety_square_off_leaves_the_mesh_alone() -> None:

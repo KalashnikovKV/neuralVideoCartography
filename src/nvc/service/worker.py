@@ -139,7 +139,9 @@ def _finish(engine: Engine, job_id: str, **values: Any) -> None:
 def _triangles(path: Path) -> int:
     import trimesh
 
-    return len(trimesh.load(path, force="mesh").faces)
+    mesh = trimesh.load(path, force="mesh")
+    assert isinstance(mesh, trimesh.Trimesh)
+    return len(mesh.faces)
 
 
 def _metrics(out: Path) -> dict[str, Any]:

@@ -90,8 +90,10 @@ def test_cli_validate_rejects_placeholder(
     output_dir = tmp_path / "artifact"
     output_dir.mkdir()
     room = trimesh.creation.box(extents=[6.0, 3.0, 6.0])
-    (output_dir / "map.glb").write_bytes(room.export(file_type="glb"))
-    (output_dir / "collision.glb").write_bytes(room.export(file_type="glb"))
+    glb = room.export(file_type="glb")
+    assert isinstance(glb, bytes)
+    (output_dir / "map.glb").write_bytes(glb)
+    (output_dir / "collision.glb").write_bytes(glb)
     (output_dir / "bounds.json").write_text("{}", encoding="utf-8")
     (output_dir / "report.json").write_text('{"status": "success"}', encoding="utf-8")
     (output_dir / "manifest.json").write_text(

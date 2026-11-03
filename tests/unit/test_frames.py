@@ -13,7 +13,7 @@ def write_video(path, *, frame_count: int, fps: float = 10.0):
 
     writer = cv2.VideoWriter(
         str(path),
-        cv2.VideoWriter_fourcc(*"mp4v"),
+        cv2.VideoWriter.fourcc(*"mp4v"),
         fps,
         (640, 480),
     )

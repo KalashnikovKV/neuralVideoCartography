@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 DEFAULT_DEPTH_MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
@@ -20,16 +22,16 @@ class DepthEstimator:
         import cv2
         import torch
 
-        self._ensure_loaded()
+        processor, model, device = self._ensure_loaded()
 
         resized = _resize_for_depth(bgr, max_width=max_width)
         rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
 
-        inputs = self._processor(images=rgb, return_tensors="pt")
-        inputs = {key: value.to(self._device) for key, value in inputs.items()}
+        inputs = processor(images=rgb, return_tensors="pt")
+        inputs = {key: value.to(device) for key, value in inputs.items()}
 
         with torch.inference_mode():
-            outputs = self._model(**inputs)
+            outputs = model(**inputs)
             prediction = torch.nn.functional.interpolate(
                 outputs.predicted_depth.unsqueeze(1),
                 size=rgb.shape[:2],
@@ -47,9 +49,10 @@ class DepthEstimator:
             depth /= depth.max() + 1e-8
         return depth
 
-    def _ensure_loaded(self) -> None:
-        if self._model is not None:
-            return
+    def _ensure_loaded(self) -> tuple[Any, Any, Any]:
+        """Load the model once; return processor, model and device."""
+        if self._processor is not None and self._model is not None:
+            return self._processor, self._model, self._device
 
         import torch
         from transformers import AutoImageProcessor, AutoModelForDepthEstimation
@@ -68,6 +71,7 @@ class DepthEstimator:
         self._processor = processor
         self._model = model
         self._device = device
+        return processor, model, device
 
 
 def depth_to_metric(depth_normalized: np.ndarray, *, near: float, far: float) -> np.ndarray:

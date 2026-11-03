@@ -5,6 +5,7 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from nvc._version import __version__
 from nvc.pipeline import build_map
@@ -86,7 +87,7 @@ def default_run_dir(now: datetime | None = None) -> Path:
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
-    config_kwargs: dict[str, float | int | bool] = {
+    config_kwargs: dict[str, Any] = {
         "max_triangles": args.max_triangles,
         "min_coverage": args.min_coverage,
         "max_keyframes": args.max_keyframes,

@@ -11,6 +11,8 @@ from __future__ import annotations
 import numpy as np
 import trimesh
 
+from nvc.reconstruct.visuals import set_vertex_colors
+
 
 def estimate_zone_center(
     depths: list[np.ndarray],
@@ -85,7 +87,7 @@ def clip_mesh_to_zone(
     faces = np.arange(len(vertices), dtype=np.int64).reshape(-1, 3)
     clipped = trimesh.Trimesh(vertices=vertices[:, :3], faces=faces, process=False)
     if vertices.shape[1] > 3:
-        clipped.visual.vertex_colors = np.clip(np.rint(vertices[:, 3:]), 0, 255).astype(np.uint8)
+        set_vertex_colors(clipped, np.clip(np.rint(vertices[:, 3:]), 0, 255).astype(np.uint8))
     clipped.merge_vertices()
     if len(clipped.faces) == 0:
         raise ZoneCropError(f"Nothing remains inside the {size_m:.2f} m map zone.")

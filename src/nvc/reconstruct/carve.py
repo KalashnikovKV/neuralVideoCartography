@@ -14,6 +14,7 @@ from nvc.reconstruct.fusion import (
     fuse_frames_to_pointcloud,
 )
 from nvc.reconstruct.meshing import _nearest_vertex_colors, cleanup_mesh
+from nvc.reconstruct.visuals import set_vertex_colors
 from nvc.types.config import PipelineConfig
 
 
@@ -129,7 +130,7 @@ def carved_volume_mesh(
     verts += origin
 
     mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
-    mesh.visual.vertex_colors = _nearest_vertex_colors(points, colors, mesh.vertices)
+    set_vertex_colors(mesh, _nearest_vertex_colors(points, colors, mesh.vertices))
     return cleanup_mesh(mesh, smooth=False)
 
 

@@ -8,10 +8,15 @@ metric gap band.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import cast
+
 import numpy as np
 import trimesh
 from scipy import ndimage
 from scipy.spatial import cKDTree
+
+from nvc.reconstruct.visuals import set_vertex_colors, vertex_colors
 
 
 def bridge_voxel_gaps(
@@ -29,16 +34,16 @@ def bridge_voxel_gaps(
         min_gap_voxels=min_gap_voxels,
     )
 
-    labeled, count = ndimage.label(bridged)
+    labeled, count = _label(bridged)
     if count <= 1:
         return bridged
 
     components = _voxel_components(labeled, count)
-    substantial = [c for c in components if c["size"] >= min_component_voxels]
+    substantial = [c for c in components if c.size >= min_component_voxels]
     if len(substantial) <= 1:
         return bridged
 
-    substantial.sort(key=lambda item: item["centroid"][1])
+    substantial.sort(key=lambda item: item.centroid[1])
 
     bridges = 0
     for upper in reversed(substantial):
@@ -48,7 +53,7 @@ def bridge_voxel_gaps(
         lower_candidates = [
             cand
             for cand in substantial
-            if cand["label"] != upper["label"] and cand["centroid"][1] < upper["centroid"][1] - 0.5
+            if cand.label != upper.label and cand.centroid[1] < upper.centroid[1] - 0.5
         ]
         if not lower_candidates:
             continue
@@ -60,10 +65,10 @@ def bridge_voxel_gaps(
         for lower in lower_candidates:
             gap, near_upper, near_lower = _component_surface_gap(
                 labeled,
-                upper["label"],
-                lower["label"],
+                upper.label,
+                lower.label,
             )
-            if gap is None:
+            if gap is None or near_upper is None or near_lower is None:
                 continue
             if gap < min_gap_voxels or gap > max_gap_voxels:
                 continue
@@ -186,20 +191,27 @@ def bridge_mesh_gaps(
     return trimesh.util.concatenate([mesh, *bridges])
 
 
-def _voxel_components(labeled: np.ndarray, count: int) -> list[dict[str, object]]:
-    components: list[dict[str, object]] = []
+@dataclass(frozen=True)
+class _Component:
+    label: int
+    size: int
+    centroid: np.ndarray
+    coords: np.ndarray
+
+
+def _label(volume: np.ndarray) -> tuple[np.ndarray, int]:
+    """scipy declares label() loosely; it returns the labeled array and the component count."""
+    labeled, count = cast("tuple[np.ndarray, int]", ndimage.label(volume))
+    return labeled, int(count)
+
+
+def _voxel_components(labeled: np.ndarray, count: int) -> list[_Component]:
+    components: list[_Component] = []
     for label in range(1, count + 1):
         coords = np.argwhere(labeled == label)
         if len(coords) == 0:
             continue
-        components.append(
-            {
-                "label": label,
-                "size": len(coords),
-                "centroid": coords.mean(axis=0),
-                "coords": coords,
-            }
-        )
+        components.append(_Component(label, len(coords), coords.mean(axis=0), coords))
     return components
 
 
@@ -281,7 +293,7 @@ def _bridge_cylinder(
 
 
 def _sample_color(mesh: trimesh.Trimesh) -> np.ndarray:
-    colors = np.asarray(mesh.visual.vertex_colors)
+    colors = vertex_colors(mesh)
     if len(colors) == 0:
         return np.array([200, 200, 200, 255], dtype=np.uint8)
     return colors[len(colors) // 2]
@@ -289,4 +301,4 @@ def _sample_color(mesh: trimesh.Trimesh) -> np.ndarray:
 
 def _paint_mesh(mesh: trimesh.Trimesh, color: np.ndarray) -> None:
     rgba = np.tile(color, (len(mesh.vertices), 1))
-    mesh.visual.vertex_colors = rgba
+    set_vertex_colors(mesh, rgba)

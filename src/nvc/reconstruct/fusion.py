@@ -8,6 +8,7 @@ import numpy as np
 from nvc.constants import DEFAULT_ZONE_SIZE_M
 from nvc.ingest.frames import FrameBatch, VideoFrame
 from nvc.reconstruct.depth import DepthEstimator, depth_to_metric
+from nvc.reconstruct.visuals import set_vertex_colors
 from nvc.reconstruct.zone_crop import ZoneCropError
 from nvc.types.config import PipelineConfig
 
@@ -625,7 +626,7 @@ def _fuse_metric_frames_tsdf(
                 np.full(len(colors), 255, dtype=np.uint8),
             ]
         )
-        mesh.visual.vertex_colors = rgba
+        set_vertex_colors(mesh, rgba)
 
     mesh = _crop_mesh_to_capture_zone(mesh, metric, poses, config, pose_source=pose_source)
 
@@ -766,5 +767,5 @@ def _fuse_frames_tsdf(
                 np.full(len(colors), 255, dtype=np.uint8),
             ]
         )
-        mesh.visual.vertex_colors = rgba
+        set_vertex_colors(mesh, rgba)
     return mesh

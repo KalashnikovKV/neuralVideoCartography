@@ -16,6 +16,7 @@ import trimesh
 from skimage.measure import marching_cubes
 
 from nvc.constants import DEFAULT_ZONE_SIZE_M
+from nvc.reconstruct.visuals import set_vertex_colors
 
 if TYPE_CHECKING:
     from nvc.ingest.frames import FrameBatch
@@ -240,6 +241,6 @@ def _extract_surface(
             np.full(len(verts), 255, dtype=np.uint8),
         ]
     )
-    mesh.visual.vertex_colors = rgba
+    set_vertex_colors(mesh, rgba)
     mesh.remove_unreferenced_vertices()
     return mesh

@@ -36,7 +36,7 @@ def _base(names: list[str]) -> str:
     for name in names:
         path = PurePosixPath(name)
         if path.name == "metadata.json" and len(path.parts) <= 2:
-            return "" if len(path.parts) == 1 else f"{path.parts[0]}/"
+            return "" if len(path.parts) == 1 else f"{path.parent.as_posix()}/"
     return ""
 
 
