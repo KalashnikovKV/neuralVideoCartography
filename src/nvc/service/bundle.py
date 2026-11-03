@@ -1,0 +1,91 @@
+"""Capture bundle as a zip: video, poses, metadata and LiDAR depth frames.
+
+The zip may hold the files at its root or inside one folder, as macOS "Compress"
+produces. The browser runs the same composition check before upload.
+"""
+
+from __future__ import annotations
+
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+MAX_ENTRIES = 5_000
+MAX_UNPACKED_BYTES = 2 * 1024**3
+
+PARTS = {
+    "video": "видео",
+    "poses": "позы",
+    "metadata": "метаданные",
+    "depth": "глубина LiDAR",
+}
+
+
+class BundleError(ValueError):
+    """The zip cannot be a capture bundle; the message is shown to the user."""
+
+
+@dataclass(frozen=True)
+class BundleFiles:
+    video: Path
+    poses: Path
+    metadata: Path
+
+
+def _base(names: list[str]) -> str:
+    for name in names:
+        path = PurePosixPath(name)
+        if path.name == "metadata.json" and len(path.parts) <= 2:
+            return "" if len(path.parts) == 1 else f"{path.parts[0]}/"
+    return ""
+
+
+def missing_parts(names: list[str]) -> list[str]:
+    """Human names of the parts the zip lacks, in a fixed order."""
+    names = [name for name in names if not name.startswith("__MACOSX/")]
+    base = _base(names)
+    inside = {name[len(base) :] for name in names if name.startswith(base)}
+    found = {
+        "video": any(name.endswith(".mp4") and "/" not in name for name in inside),
+        "poses": "poses.json" in inside,
+        "metadata": "metadata.json" in inside,
+        "depth": "depth/index.json" in inside,
+    }
+    return [PARTS[part] for part, ok in found.items() if not ok]
+
+
+def _checked_entries(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    """Entries to unpack, refusing zip bombs before a single byte is written."""
+    entries = [info for info in archive.infolist() if not info.filename.startswith("__MACOSX/")]
+    if len(entries) > MAX_ENTRIES:
+        raise BundleError(f"В бандле больше {MAX_ENTRIES} файлов.")
+    if sum(info.file_size for info in entries) > MAX_UNPACKED_BYTES:
+        raise BundleError("Распакованный бандл больше 2 ГБ.")
+    return entries
+
+
+def zip_names(path: Path) -> list[str]:
+    """Entry names of a bundle within the size limits; BundleError for anything else."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return [info.filename for info in _checked_entries(archive)]
+    except zipfile.BadZipFile as exc:
+        raise BundleError("Файл не похож на zip.") from exc
+
+
+def extract(path: Path, destination: Path) -> BundleFiles:
+    """Unpack the bundle and return the pipeline inputs inside it."""
+    with zipfile.ZipFile(path) as archive:
+        entries = _checked_entries(archive)
+        names = [info.filename for info in entries]
+        root = destination.resolve()
+        for name in names:
+            target = (root / name).resolve()
+            if target != root and root not in target.parents:
+                raise BundleError(f"zip entry escapes the bundle: {name}")
+        archive.extractall(root, members=entries)
+    base = root / _base(names)
+    videos = sorted(base.glob("*.mp4"))
+    if not videos:
+        raise FileNotFoundError("bundle has no video")
+    return BundleFiles(video=videos[0], poses=base / "poses.json", metadata=base / "metadata.json")

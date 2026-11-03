@@ -4,7 +4,7 @@ Core of **A System for Creating 3D Game Maps from Video**: a Python pipeline tha
 
 **Canonical requirements** (Russian diploma docs): blueprint + technical specification for the full system (mobile capture → server build → browser walk). This repository is the **map-building core**; the capture app lives in [nvc-capture](https://github.com/KalashnikovKV/nvc-capture).
 
-Docs: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md) · [IMPLEMENTATION_SUMMARY.md](docs/IMPLEMENTATION_SUMMARY.md) · [MOBILE_APP_REQUIREMENTS.md](docs/MOBILE_APP_REQUIREMENTS.md)
+Docs: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md)
 
 ## Role in the system
 
@@ -13,6 +13,29 @@ Docs: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md) · [IMPLEMEN
 | **Before diploma (now)** | Local CLI / Python API: bundle → five-file package. Poses required. LiDAR primary; monocular only if enabled in config. Geometry stays in **sensor meters** (centered, not rescaled). No cloud upload, no browser viewer in this repo. |
 | **During diploma (planned)** | Same pipeline runs inside a **worker container** behind FastAPI + job queue. PostgreSQL + object storage hold jobs and packages. React SPA: upload, job list/status filter, report, walk on `collision.glb` with a source frame beside the mesh. OpenAPI 3, secret-free image, CI (≥70% business-logic coverage), public URL, Terraform. |
 | **After diploma** | Direct upload from phone; Android in acceptance; textures / LOD / custom depth model. Full game and mandatory Unreal demo stay **out of scope**. |
+
+## Service (API + worker)
+
+`nvc.service` wraps the pipeline in a job service for the phone and the browser client
+([nvc-walk](../nvc-walk)): upload a capture bundle (zip), queue, build, report, walk, download.
+No accounts: the phone registers a device key (`POST /api/devices`) and issues one-time browser
+links (`POST /api/links`, single use, 10 min); the reusable test link shows only the reference jobs.
+OpenAPI: `/api/docs`.
+
+```bash
+docker compose up --build                         # Postgres + API (serves the SPA) + worker → http://localhost:8000
+docker compose exec api nvc-service login-link    # one-time browser link for a new device
+docker compose exec api nvc-service test-link     # issue / replace the test link
+docker compose exec api nvc-service add-reference /data/S1.zip --label S1
+docker compose exec api nvc-service purge         # delete jobs not opened for 90 days
+```
+
+Without Docker (SQLite + `var/storage`): `pip install -e ".[full,service,dev]"`, then
+`nvc-service api` and `nvc-service worker` in two terminals and `npm run dev` in `../nvc-walk`
+(Vite proxies `/api`, `/auth`, `/t/` to port 8000; open the link at http://localhost:5173).
+
+Storage is `LocalStore` on a volume; Supabase Storage and Postgres replace it later via
+`NVC_DATABASE_URL` and a store with the same methods.
 
 ## Install
 
@@ -48,7 +71,7 @@ Useful flags:
 - `--no-metric-depth` — force monocular even if LiDAR frames exist (config override)
 
 Poses: [schemas/poses.schema.json](schemas/poses.schema.json)  
-Metadata: [schemas/metadata.schema.json](schemas/metadata.schema.json)
+Metadata: [src/nvc/schemas/metadata.schema.json](src/nvc/schemas/metadata.schema.json)
 
 ### Python API
 

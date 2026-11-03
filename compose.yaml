@@ -1,0 +1,56 @@
+# Local stack: Postgres, the API (also serves the browser client) and the build worker.
+#   docker compose up --build        → http://localhost:8000
+#   docker compose exec api nvc-service login-link
+# Secrets come from the environment (.env next to this file), never from the image.
+
+x-service-env: &service-env
+  NVC_DATABASE_URL: postgresql://nvc:${POSTGRES_PASSWORD:-nvc-local}@db:5432/nvc
+  NVC_PUBLIC_URL: ${NVC_PUBLIC_URL:-http://localhost:8000}
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: nvc
+      POSTGRES_USER: nvc
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nvc-local}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nvc -d nvc"]
+      interval: 2s
+      retries: 30
+
+  api:
+    build:
+      context: .
+      additional_contexts:
+        walk: ../nvc-walk
+    image: nvc-service:local
+    environment: *service-env
+    volumes:
+      - storage:/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/openapi.json')"]
+      interval: 3s
+      retries: 20
+
+  worker:
+    image: nvc-service:local
+    command: ["nvc-service", "worker"]
+    environment: *service-env
+    volumes:
+      - storage:/data
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  db:
+  storage:

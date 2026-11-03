@@ -32,8 +32,24 @@ full = [
     "pillow>=10.0",
 ]
 
+service = [
+    "fastapi==0.115.6",
+    "uvicorn==0.32.1",
+    "sqlalchemy==2.0.36",
+    "psycopg[binary]==3.2.13",
+    "python-multipart==0.0.20",
+    "httpx==0.28.1",
+]
+worker = [
+    "opencv-python-headless>=4.9",
+    "open3d>=0.18",
+    "scikit-image>=0.22",
+    "pillow>=10.0",
+]
+
 [project.scripts]
 nvc = "nvc.cli:main"
+nvc-service = "nvc.service.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -51,3 +67,8 @@ target-version = "py39"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI and pydantic evaluate these annotations at runtime; `X | None` breaks on 3.9.
+"src/nvc/service/api.py" = ["UP045"]
+"src/nvc/service/schemas.py" = ["UP045"]

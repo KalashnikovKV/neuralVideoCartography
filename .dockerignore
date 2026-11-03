@@ -1,0 +1,11 @@
+.git
+.venv
+.pytest_cache
+.ruff_cache
+.claude
+**/__pycache__
+nvc-results
+var
+tests
+docs
+*.glb

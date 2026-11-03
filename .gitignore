@@ -15,9 +15,9 @@ venv/
 map_artifact/
 nvc-results/
 *.glb
-examples/sample_run/output/
 
 # IDE
 .idea/
 .vscode/
 .DS_Store
+var/

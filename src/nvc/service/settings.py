@@ -1,0 +1,40 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    storage_dir: Path
+    public_url: str
+    web_dir: Path | None
+    secure_cookies: bool
+    api_docs: bool = False
+    forwarded_allow_ips: str = "127.0.0.1"
+    login_link_ttl_sec: int = 600
+    session_ttl_sec: int = 7 * 24 * 3600
+    retention_days: int = 90
+    max_upload_bytes: int = 400 * 1024 * 1024
+    stale_job_sec: int = 30 * 60
+    job_timeout_sec: int = 15 * 60
+
+
+def load_settings() -> Settings:
+    """Read the service configuration from NVC_* environment variables."""
+    var = REPO_ROOT / "var"
+    web_dir = os.environ.get("NVC_WEB_DIR")
+    public_url = os.environ.get("NVC_PUBLIC_URL", "http://localhost:5173").rstrip("/")
+    return Settings(
+        database_url=os.environ.get("NVC_DATABASE_URL", f"sqlite:///{var / 'nvc-service.db'}"),
+        storage_dir=Path(os.environ.get("NVC_STORAGE_DIR", str(var / "storage"))),
+        public_url=public_url,
+        web_dir=Path(web_dir) if web_dir else None,
+        secure_cookies=public_url.startswith("https://"),
+        api_docs=os.environ.get("NVC_API_DOCS") == "1",
+        forwarded_allow_ips=os.environ.get("NVC_FORWARDED_ALLOW_IPS", "127.0.0.1"),
+    )
