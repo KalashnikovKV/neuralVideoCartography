@@ -74,7 +74,7 @@ class GuardMiddleware:
             return
         declared = headers.get("content-length")
         if declared is not None and declared.isdigit() and int(declared) > self.max_body_bytes:
-            await _reject(send, 413, "Бандл больше 400 МБ.")
+            await _reject(send, 413, "Файл съёмки больше 400 МБ.")
             return
 
         received = 0
@@ -99,7 +99,7 @@ class GuardMiddleware:
             await self.app(scope, counted, tracked_send)
         except _BodyTooLarge:
             if not started:
-                await _reject(send, 413, "Бандл больше 400 МБ.")
+                await _reject(send, 413, "Файл съёмки больше 400 МБ.")
 
 
 class SecurityHeadersMiddleware:

@@ -249,7 +249,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 while chunk := bundle.file.read(1024 * 1024):
                     size += len(chunk)
                     if size > settings.max_upload_bytes:
-                        raise HTTPException(413, "Бандл больше 400 МБ.")
+                        raise HTTPException(413, "Файл съёмки больше 400 МБ.")
                     digest.update(chunk)
                     out.write(chunk)
             try:

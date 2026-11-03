@@ -172,6 +172,7 @@ def test_oversized_body_is_rejected_before_parsing(client: TestClient, settings:
     too_big = str(settings.max_upload_bytes + 2 * 1024 * 1024)
     response = client.post("/api/jobs", content=b"x", headers={**phone, "Content-Length": too_big})
     assert response.status_code == 413
+    assert "Файл съёмки больше 400 МБ" in response.text
 
 
 def test_zip_bomb_is_rejected(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

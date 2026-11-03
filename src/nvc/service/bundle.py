@@ -58,9 +58,9 @@ def _checked_entries(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     """Entries to unpack, refusing zip bombs before a single byte is written."""
     entries = [info for info in archive.infolist() if not info.filename.startswith("__MACOSX/")]
     if len(entries) > MAX_ENTRIES:
-        raise BundleError(f"В бандле больше {MAX_ENTRIES} файлов.")
+        raise BundleError(f"В съёмке больше {MAX_ENTRIES} файлов.")
     if sum(info.file_size for info in entries) > MAX_UNPACKED_BYTES:
-        raise BundleError("Распакованный бандл больше 2 ГБ.")
+        raise BundleError("Распакованная съёмка больше 2 ГБ.")
     return entries
 
 
