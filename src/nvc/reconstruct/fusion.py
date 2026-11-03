@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -11,13 +11,16 @@ from nvc.reconstruct.depth import DepthEstimator, depth_to_metric
 from nvc.reconstruct.zone_crop import ZoneCropError
 from nvc.types.config import PipelineConfig
 
+if TYPE_CHECKING:
+    import trimesh
+
 
 @dataclass(frozen=True)
 class MetricDepthFrames:
     """Device-captured depth in meters, one entry per video keyframe."""
 
     depths: list[np.ndarray]
-    confidences: list[Optional[np.ndarray]]
+    confidences: list[np.ndarray | None]
     intrinsic: np.ndarray
     source: str
 
@@ -129,7 +132,7 @@ def clip_below_floor(
 def _backproject_metric_frame(
     *,
     depth: np.ndarray,
-    confidence: Optional[np.ndarray],
+    confidence: np.ndarray | None,
     rgb: np.ndarray,
     intrinsic: np.ndarray,
     pose: np.ndarray,
@@ -148,7 +151,11 @@ def _backproject_metric_frame(
     valid &= depth_map > config.depth_near_m
     valid &= depth_map < config.depth_far_m
 
-    if confidence is not None and config.depth_confidence_min > 0 and not config.depth_inpaint_holes:
+    if (
+        confidence is not None
+        and config.depth_confidence_min > 0
+        and not config.depth_inpaint_holes
+    ):
         valid &= confidence >= config.depth_confidence_min
 
     step = max(config.metric_depth_stride, 1)
@@ -187,7 +194,7 @@ def fuse_metric_frames_to_mesh(
     config: PipelineConfig,
     *,
     pose_source: str = "unknown",
-) -> "trimesh.Trimesh":
+) -> trimesh.Trimesh:
     """Fuse device depth into one surface. Open3D TSDF is used only where it is stable."""
     if config.use_tsdf and _tsdf_stable():
         try:
@@ -277,9 +284,8 @@ def fuse_frames_to_mesh(
     config: PipelineConfig,
     *,
     pose_source: str = "unknown",
-) -> "trimesh.Trimesh":
+) -> trimesh.Trimesh:
     """Fuse RGB-D frames into a mesh via TSDF when enabled and stable."""
-    import trimesh
 
     from nvc.reconstruct.meshing import pointcloud_to_mesh
 
@@ -466,7 +472,7 @@ def _resolve_zone_center(
     config: PipelineConfig,
     *,
     pose_source: str,
-) -> Optional[np.ndarray]:
+) -> np.ndarray | None:
     if config.zone_center_m is not None:
         return np.asarray(config.zone_center_m, dtype=np.float64)
 
@@ -482,7 +488,7 @@ def _resolve_zone_center(
 
 def _inpaint_depth_holes(
     depth: np.ndarray,
-    confidence: Optional[np.ndarray],
+    confidence: np.ndarray | None,
     *,
     min_confidence: int,
 ) -> np.ndarray:
@@ -518,7 +524,7 @@ def _fuse_metric_frames_tsdf(
     config: PipelineConfig,
     *,
     pose_source: str,
-) -> "trimesh.Trimesh":
+) -> trimesh.Trimesh:
     import cv2
     import open3d as o3d
     import trimesh
@@ -613,10 +619,12 @@ def _fuse_metric_frames_tsdf(
 
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=True)
     if len(colors) == len(vertices):
-        rgba = np.column_stack([
-            (np.clip(colors, 0.0, 1.0) * 255).astype(np.uint8),
-            np.full(len(colors), 255, dtype=np.uint8),
-        ])
+        rgba = np.column_stack(
+            [
+                (np.clip(colors, 0.0, 1.0) * 255).astype(np.uint8),
+                np.full(len(colors), 255, dtype=np.uint8),
+            ]
+        )
         mesh.visual.vertex_colors = rgba
 
     mesh = _crop_mesh_to_capture_zone(mesh, metric, poses, config, pose_source=pose_source)
@@ -632,13 +640,13 @@ def _fuse_metric_frames_tsdf(
 
 
 def _crop_mesh_to_capture_zone(
-    mesh: "trimesh.Trimesh",
+    mesh: trimesh.Trimesh,
     metric: MetricDepthFrames,
     poses: list[np.ndarray],
     config: PipelineConfig,
     *,
     pose_source: str,
-) -> "trimesh.Trimesh":
+) -> trimesh.Trimesh:
     """Cut the mesh down to the map square. The surrounding room is discarded."""
     from nvc.reconstruct.zone_crop import ZoneCropError, clip_mesh_to_zone
 
@@ -685,7 +693,7 @@ def _fuse_frames_tsdf(
     config: PipelineConfig,
     *,
     pose_source: str,
-) -> "trimesh.Trimesh":
+) -> trimesh.Trimesh:
     import cv2
     import open3d as o3d
     import trimesh
@@ -752,9 +760,11 @@ def _fuse_frames_tsdf(
 
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=True)
     if len(colors) == len(vertices):
-        rgba = np.column_stack([
-            (np.clip(colors, 0.0, 1.0) * 255).astype(np.uint8),
-            np.full(len(colors), 255, dtype=np.uint8),
-        ])
+        rgba = np.column_stack(
+            [
+                (np.clip(colors, 0.0, 1.0) * 255).astype(np.uint8),
+                np.full(len(colors), 255, dtype=np.uint8),
+            ]
+        )
         mesh.visual.vertex_colors = rgba
     return mesh

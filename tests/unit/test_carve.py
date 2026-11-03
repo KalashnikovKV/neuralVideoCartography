@@ -1,5 +1,3 @@
-import numpy as np
-
 from nvc.reconstruct.carve import _voxels_on_segment
 
 

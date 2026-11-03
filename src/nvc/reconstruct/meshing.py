@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 
 import numpy as np
 import trimesh
@@ -18,7 +18,7 @@ def pointcloud_to_mesh(
     voxel_size: float,
     max_points: int = 40_000,
     method: str = "auto",
-    config: Optional["PipelineConfig"] = None,
+    config: PipelineConfig | None = None,
 ) -> trimesh.Trimesh:
     """Convert a colored point cloud into a triangle mesh."""
     points, colors = _downsample(points, colors, voxel_size=voxel_size, max_points=max_points)
@@ -46,7 +46,7 @@ def cleanup_mesh(
     mesh: trimesh.Trimesh,
     *,
     smooth: bool = False,
-    config: Optional["PipelineConfig"] = None,
+    config: PipelineConfig | None = None,
     bridge: bool | None = None,
 ) -> trimesh.Trimesh:
     """Remove floating fragments; optional smoothing is disabled on macOS Open3D builds."""
@@ -123,9 +123,7 @@ def drop_floor_underside(
     if len(mesh.faces) == 0:
         return mesh
 
-    underside = (mesh.face_normals[:, 1] < 0.0) & (
-        mesh.triangles_center[:, 1] < floor_y + margin_m
-    )
+    underside = (mesh.face_normals[:, 1] < 0.0) & (mesh.triangles_center[:, 1] < floor_y + margin_m)
     if not bool(np.any(~underside)):
         msg = "No faces remain after dropping the floor underside"
         raise RuntimeError(msg)
@@ -191,7 +189,9 @@ def clip_mesh_above(mesh: trimesh.Trimesh, y_min: float) -> trimesh.Trimesh:
         return mesh
 
     colors = getattr(mesh.visual, "vertex_colors", None)
-    source = np.asarray(colors) if colors is not None and len(colors) == len(mesh.vertices) else None
+    source = (
+        np.asarray(colors) if colors is not None and len(colors) == len(mesh.vertices) else None
+    )
     kept_vertices: list[np.ndarray] = []
     kept_colors: list[np.ndarray] = []
     index_of: dict[int, int] = {}
@@ -340,9 +340,14 @@ def _cut_color(
         if length < 1e-16:
             continue
         weight = float(np.dot(point - start, direction) / length)
-        if 0.0 - 1e-4 <= weight <= 1.0 + 1e-4 and np.linalg.norm(start + weight * direction - point) < 1e-5:
+        if (
+            0.0 - 1e-4 <= weight <= 1.0 + 1e-4
+            and np.linalg.norm(start + weight * direction - point) < 1e-5
+        ):
             weight = float(np.clip(weight, 0.0, 1.0))
-            mixed = (1.0 - weight) * colors[index - 1].astype(np.float64) + weight * colors[index].astype(np.float64)
+            mixed = (1.0 - weight) * colors[index - 1].astype(np.float64) + weight * colors[
+                index
+            ].astype(np.float64)
             return np.clip(np.rint(mixed), 0, 255).astype(np.uint8)
     return colors[0]
 
@@ -529,7 +534,9 @@ def _xz_cross(a: int, b: int, c: int, vertices: np.ndarray) -> float:
     return (bx - ax) * (cz - az) - (bz - az) * (cx - ax)
 
 
-def zone_square_y(mesh: trimesh.Trimesh, floor_y: float, gap_m: float = _FLOOR_SQUARE_GAP_M) -> float:
+def zone_square_y(
+    mesh: trimesh.Trimesh, floor_y: float, gap_m: float = _FLOOR_SQUARE_GAP_M
+) -> float:
     """Safety square sits under the lowest kept vertex, not on the same plane."""
     lowest = min(float(np.min(mesh.vertices[:, 1])), float(floor_y))
     return lowest - float(gap_m)
@@ -643,7 +650,7 @@ def _marching_cubes_mesh(
     colors: np.ndarray,
     *,
     voxel_size: float,
-    config: Optional["PipelineConfig"] = None,
+    config: PipelineConfig | None = None,
 ) -> trimesh.Trimesh:
     indices = _voxel_indices(points, voxel_size)
     min_index = indices.min(axis=0)
@@ -769,7 +776,7 @@ def _remove_outliers(
     return np.asarray(filtered.points), np.asarray(filtered.colors)
 
 
-def _component_face_ratio(config: Optional["PipelineConfig"]) -> float:
+def _component_face_ratio(config: PipelineConfig | None) -> float:
     if config is None:
         return 0.05
     ratio = config.min_component_face_ratio
@@ -778,7 +785,7 @@ def _component_face_ratio(config: Optional["PipelineConfig"]) -> float:
     return ratio
 
 
-def clip_mesh_below_floor(mesh: trimesh.Trimesh, config: Optional["PipelineConfig"]) -> trimesh.Trimesh:
+def clip_mesh_below_floor(mesh: trimesh.Trimesh, config: PipelineConfig | None) -> trimesh.Trimesh:
     """Remove faces that fall below the detected floor plane."""
     if config is None or config.floor_y_m is None or len(mesh.faces) == 0:
         return mesh

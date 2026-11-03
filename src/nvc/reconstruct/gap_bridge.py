@@ -48,8 +48,7 @@ def bridge_voxel_gaps(
         lower_candidates = [
             cand
             for cand in substantial
-            if cand["label"] != upper["label"]
-            and cand["centroid"][1] < upper["centroid"][1] - 0.5
+            if cand["label"] != upper["label"] and cand["centroid"][1] < upper["centroid"][1] - 0.5
         ]
         if not lower_candidates:
             continue

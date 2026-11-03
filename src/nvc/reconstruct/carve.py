@@ -5,6 +5,7 @@ import trimesh
 from skimage.measure import marching_cubes
 
 from nvc.ingest.frames import FrameBatch
+from nvc.reconstruct.depth import depth_to_metric
 from nvc.reconstruct.fusion import (
     MetricDepthFrames,
     _camera_intrinsics,
@@ -12,7 +13,6 @@ from nvc.reconstruct.fusion import (
     _z_forward_sign,
     fuse_frames_to_pointcloud,
 )
-from nvc.reconstruct.depth import depth_to_metric
 from nvc.reconstruct.meshing import _nearest_vertex_colors, cleanup_mesh
 from nvc.types.config import PipelineConfig
 
@@ -38,16 +38,22 @@ def carved_volume_mesh(
         raise RuntimeError(msg)
 
     floor_y = float(np.percentile(points[:, 1], 8.0))
-    origin = np.array([
-        float(np.percentile(points[:, 0], 1.0)) - 0.08,
-        floor_y - 0.05,
-        float(np.percentile(points[:, 2], 1.0)) - 0.08,
-    ], dtype=np.float64)
-    upper = np.array([
-        float(np.percentile(points[:, 0], 99.0)) + 0.08,
-        float(np.percentile(points[:, 1], 99.0)) + 0.08,
-        float(np.percentile(points[:, 2], 99.0)) + 0.08,
-    ], dtype=np.float64)
+    origin = np.array(
+        [
+            float(np.percentile(points[:, 0], 1.0)) - 0.08,
+            floor_y - 0.05,
+            float(np.percentile(points[:, 2], 1.0)) - 0.08,
+        ],
+        dtype=np.float64,
+    )
+    upper = np.array(
+        [
+            float(np.percentile(points[:, 0], 99.0)) + 0.08,
+            float(np.percentile(points[:, 1], 99.0)) + 0.08,
+            float(np.percentile(points[:, 2], 99.0)) + 0.08,
+        ],
+        dtype=np.float64,
+    )
 
     grid_shape = np.ceil((upper - origin) / config.voxel_size).astype(np.int32) + 1
     grid_shape = np.clip(grid_shape, 16, 96)
@@ -117,7 +123,9 @@ def carved_volume_mesh(
         msg = "Carved volume has too few surface voxels"
         raise RuntimeError(msg)
 
-    verts, faces, _, _ = marching_cubes(solid.astype(np.float32), level=0.5, spacing=(config.voxel_size,) * 3)
+    verts, faces, _, _ = marching_cubes(
+        solid.astype(np.float32), level=0.5, spacing=(config.voxel_size,) * 3
+    )
     verts += origin
 
     mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
@@ -146,7 +154,6 @@ def filter_points_by_depth_consistency(
     fx, fy = intrinsic[0, 0], intrinsic[1, 1]
     cx, cy = intrinsic[0, 2], intrinsic[1, 2]
     use_opencv = pose_source in {"arkit", "arcore"}
-    z_sign = _z_forward_sign(pose_source)
 
     consistent = np.zeros(len(points), dtype=np.int32)
     rejected = np.zeros(len(points), dtype=bool)
@@ -207,15 +214,9 @@ def filter_metric_points_by_depth_consistency(
     if len(points) == 0:
         return points, colors
 
-    tolerance = (
-        config.metric_consistency_tolerance_m
-        if tolerance_m is None
-        else tolerance_m
-    )
+    tolerance = config.metric_consistency_tolerance_m if tolerance_m is None else tolerance_m
     min_views = (
-        config.metric_min_consistent_views
-        if min_consistent_views is None
-        else min_consistent_views
+        config.metric_min_consistent_views if min_consistent_views is None else min_consistent_views
     )
 
     intrinsic = metric.intrinsic
@@ -294,7 +295,12 @@ def _world_to_voxel(
     grid_shape: np.ndarray,
 ) -> tuple[int, int, int] | None:
     idx = np.floor((point - origin) / voxel_size).astype(np.int32)
-    if np.any(idx < 0) or idx[0] >= grid_shape[0] or idx[1] >= grid_shape[1] or idx[2] >= grid_shape[2]:
+    if (
+        np.any(idx < 0)
+        or idx[0] >= grid_shape[0]
+        or idx[1] >= grid_shape[1]
+        or idx[2] >= grid_shape[2]
+    ):
         return None
     return int(idx[0]), int(idx[1]), int(idx[2])
 

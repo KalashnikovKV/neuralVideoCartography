@@ -101,9 +101,7 @@ def _build_report(
         errors.append("Camera poses are required for map reconstruction.")
 
     if coverage < min_coverage:
-        errors.append(
-            f"Coverage {coverage:.2f} is below minimum threshold {min_coverage:.2f}."
-        )
+        errors.append(f"Coverage {coverage:.2f} is below minimum threshold {min_coverage:.2f}.")
 
     if errors:
         status = ReportStatus.FAIL

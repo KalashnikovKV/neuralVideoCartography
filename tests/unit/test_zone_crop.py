@@ -102,16 +102,20 @@ def test_clip_mesh_to_zone_rejects_a_miss() -> None:
 
 def test_estimate_support_height_finds_sofa_not_floor() -> None:
     rng = np.random.default_rng(0)
-    seat = np.column_stack([
-        rng.uniform(-0.5, 0.5, 4000),
-        rng.normal(-0.85, 0.005, 4000),
-        rng.uniform(-0.5, 0.5, 4000),
-    ])
-    floor = np.column_stack([
-        rng.uniform(-0.5, 0.5, 300),
-        rng.normal(-1.27, 0.005, 300),
-        rng.uniform(-0.5, 0.5, 300),
-    ])
+    seat = np.column_stack(
+        [
+            rng.uniform(-0.5, 0.5, 4000),
+            rng.normal(-0.85, 0.005, 4000),
+            rng.uniform(-0.5, 0.5, 4000),
+        ]
+    )
+    floor = np.column_stack(
+        [
+            rng.uniform(-0.5, 0.5, 300),
+            rng.normal(-1.27, 0.005, 300),
+            rng.uniform(-0.5, 0.5, 300),
+        ]
+    )
 
     support = estimate_support_height(np.vstack([seat, floor]))
 

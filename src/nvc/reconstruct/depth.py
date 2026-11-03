@@ -14,7 +14,9 @@ class DepthEstimator:
         self._model = None
         self._device = None
 
-    def estimate(self, bgr: np.ndarray, *, max_width: int = 518, normalize: bool = True) -> np.ndarray:
+    def estimate(
+        self, bgr: np.ndarray, *, max_width: int = 518, normalize: bool = True
+    ) -> np.ndarray:
         import cv2
         import torch
 

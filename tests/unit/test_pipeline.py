@@ -29,15 +29,23 @@ def dummy_poses(tmp_path: Path) -> Path:
         },
         "source": "unknown",
         "frames": [
-            {"timestamp_sec": 0.0, "transform": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]},
-            {"timestamp_sec": 1.0, "transform": [[1, 0, 0, 0.1], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]},
+            {
+                "timestamp_sec": 0.0,
+                "transform": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+            },
+            {
+                "timestamp_sec": 1.0,
+                "transform": [[1, 0, 0, 0.1], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+            },
         ],
     }
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
 
 
-def test_build_map_rejects_unreadable_video(dummy_video: Path, dummy_poses: Path, tmp_path: Path) -> None:
+def test_build_map_rejects_unreadable_video(
+    dummy_video: Path, dummy_poses: Path, tmp_path: Path
+) -> None:
     output_dir = tmp_path / "artifact"
 
     with pytest.raises(ReconstructionError):

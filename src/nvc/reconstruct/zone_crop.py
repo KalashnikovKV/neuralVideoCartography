@@ -8,8 +8,6 @@ pixel of every keyframe is a reliable vote for where the zone is.
 
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 import trimesh
 
@@ -21,7 +19,7 @@ def estimate_zone_center(
     *,
     z_forward_sign: float,
     patch_radius: int = 4,
-) -> Optional[np.ndarray]:
+) -> np.ndarray | None:
     """Median world point under the crosshair across all keyframes."""
     fx, fy = intrinsic[0, 0], intrinsic[1, 1]
     cx, cy = intrinsic[0, 2], intrinsic[1, 2]
@@ -76,10 +74,7 @@ def clip_mesh_to_zone(
 
     polygons = _face_polygons(mesh)
     for axis, limit, keep_greater in planes:
-        polygons = [
-            _clip_polygon(polygon, axis, limit, keep_greater)
-            for polygon in polygons
-        ]
+        polygons = [_clip_polygon(polygon, axis, limit, keep_greater) for polygon in polygons]
         polygons = [polygon for polygon in polygons if len(polygon) >= 3]
 
     triangles = [triangle for polygon in polygons for triangle in _fan_triangles(polygon)]
@@ -199,7 +194,7 @@ def estimate_support_height(
     points: np.ndarray,
     *,
     bin_size_m: float = 0.02,
-) -> Optional[float]:
+) -> float | None:
     """Height of the surface the subject rests on.
 
     ARKit reports the room floor, but a subject often sits on a table or sofa.

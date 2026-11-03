@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
+from nvc.constants import DEFAULT_ZONE_SIZE_M
 from nvc.ingest.depth_bundle import (
     DepthBundleError,
     load_depth_bundle,
@@ -21,7 +22,6 @@ from nvc.reconstruct.fusion import (
     fuse_frames_to_mesh,
     fuse_metric_frames_to_mesh,
 )
-from nvc.constants import DEFAULT_ZONE_SIZE_M
 from nvc.reconstruct.meshing import (
     append_zone_floor_square,
     cap_straight_holes,
@@ -170,10 +170,7 @@ def _reconstruct_from_frames(
         else:
             mesh = drop_floor_underside(mesh, dominant_floor_y(mesh))
             mesh = smooth_above_floor(mesh, dominant_floor_y(mesh))
-            _log(
-                f"  floor underside removed, object smoothed: "
-                f"{before} -> {len(mesh.faces)} faces"
-            )
+            _log(f"  floor underside removed, object smoothed: {before} -> {len(mesh.faces)} faces")
     floor_y = dominant_floor_y(mesh)
     mesh = _clip_to_map_zone(mesh, config)
     clip_y = scene_clip_y(mesh, floor_y)

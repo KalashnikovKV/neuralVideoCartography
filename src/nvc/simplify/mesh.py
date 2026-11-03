@@ -71,7 +71,9 @@ def _collapse_vertices(mesh: trimesh.Trimesh, voxel: float) -> trimesh.Trimesh:
     grouped /= counts[:, None]
 
     faces = inverse[np.asarray(mesh.faces)]
-    keep = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 0] != faces[:, 2])
+    keep = (
+        (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 0] != faces[:, 2])
+    )
     faces = faces[keep]
     if len(faces) == 0:
         return trimesh.Trimesh()

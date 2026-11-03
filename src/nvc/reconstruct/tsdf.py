@@ -223,9 +223,7 @@ def _extract_surface(
     for dx in (0, 1):
         for dy in (0, 1):
             for dz in (0, 1):
-                observed &= (
-                    weight[cube[:, 0] + dx, cube[:, 1] + dy, cube[:, 2] + dz] >= min_weight
-                )
+                observed &= weight[cube[:, 0] + dx, cube[:, 1] + dy, cube[:, 2] + dz] >= min_weight
     faces = faces[observed]
     if len(faces) == 0:
         raise RuntimeError("TSDF surface had no fully observed cubes")

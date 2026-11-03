@@ -1,7 +1,11 @@
 import numpy as np
 import trimesh
 
-from nvc.reconstruct.gap_bridge import bridge_mesh_gaps, bridge_voxel_gaps, bridge_vertical_column_gaps
+from nvc.reconstruct.gap_bridge import (
+    bridge_mesh_gaps,
+    bridge_vertical_column_gaps,
+    bridge_voxel_gaps,
+)
 
 
 def test_bridge_vertical_column_gaps_fills_trunk_gap() -> None:

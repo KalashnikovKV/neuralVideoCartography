@@ -21,8 +21,8 @@ from nvc.constants import (
     METRIC_DEPTH_VOXEL_SIZE_M,
     SMALL_ZONE_DEPTH_NEAR_M,
     SMALL_ZONE_MIN_COVERAGE,
-    SMALL_ZONE_POSE_SPAN_M,
     SMALL_ZONE_POINTCLOUD_STRIDE,
+    SMALL_ZONE_POSE_SPAN_M,
     SMALL_ZONE_VOXEL_SIZE_M,
 )
 from nvc.platform.open3d import is_open3d_tsdf_enabled
@@ -44,7 +44,7 @@ class CameraIntrinsicsMetadata(BaseModel):
     def horizontal_fov_deg(self) -> float:
         return float(2.0 * math.degrees(math.atan(self.width / (2.0 * self.fx))))
 
-    def matrix_for(self, width: int, height: int) -> "np.ndarray":
+    def matrix_for(self, width: int, height: int) -> np.ndarray:
         """Rescale intrinsics to a different image resolution."""
         import numpy as np
 

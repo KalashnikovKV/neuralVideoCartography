@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
@@ -16,7 +15,7 @@ class DepthBundleError(ValueError):
 class DepthFrameRef:
     timestamp_sec: float
     depth_path: Path
-    confidence_path: Optional[Path]
+    confidence_path: Path | None
 
 
 @dataclass(frozen=True)
@@ -34,7 +33,7 @@ class DepthBundle:
         return np.array([frame.timestamp_sec for frame in self.frames], dtype=np.float64)
 
 
-def load_depth_bundle(index_path: Path | str | None) -> Optional[DepthBundle]:
+def load_depth_bundle(index_path: Path | str | None) -> DepthBundle | None:
     """Load depth/index.json written by nvc-capture; returns None when absent."""
     if index_path is None:
         return None
@@ -103,19 +102,17 @@ def load_depth_bundle(index_path: Path | str | None) -> Optional[DepthBundle]:
 def read_depth_frame(
     bundle: DepthBundle,
     ref: DepthFrameRef,
-) -> tuple[np.ndarray, Optional[np.ndarray]]:
+) -> tuple[np.ndarray, np.ndarray | None]:
     """Read one depth map in meters plus its per-pixel confidence, when present."""
     expected = bundle.width * bundle.height
 
     depth = np.fromfile(ref.depth_path, dtype="<f4")
     if depth.size != expected:
-        msg = (
-            f"{ref.depth_path.name}: expected {expected} depth samples, got {depth.size}"
-        )
+        msg = f"{ref.depth_path.name}: expected {expected} depth samples, got {depth.size}"
         raise DepthBundleError(msg)
     depth = depth.reshape(bundle.height, bundle.width).astype(np.float32)
 
-    confidence: Optional[np.ndarray] = None
+    confidence: np.ndarray | None = None
     if ref.confidence_path is not None:
         raw = np.fromfile(ref.confidence_path, dtype=np.uint8)
         if raw.size == expected:
@@ -129,10 +126,10 @@ def resolve_depth_for_timestamps(
     timestamps: list[float],
     *,
     max_gap_sec: float,
-) -> list[Optional[DepthFrameRef]]:
+) -> list[DepthFrameRef | None]:
     """Pick the nearest depth frame for each video keyframe timestamp."""
     depth_times = bundle.timestamps
-    resolved: list[Optional[DepthFrameRef]] = []
+    resolved: list[DepthFrameRef | None] = []
 
     for timestamp in timestamps:
         index = int(np.argmin(np.abs(depth_times - timestamp)))

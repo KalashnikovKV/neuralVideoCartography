@@ -19,7 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.2",
-    "ruff>=0.5",
+    "ruff==0.16.1",
 ]
 full = [
     "opencv-python-headless>=4.9",
@@ -72,3 +72,5 @@ select = ["E", "F", "I", "UP"]
 # FastAPI and pydantic evaluate these annotations at runtime; `X | None` breaks on 3.9.
 "src/nvc/service/api.py" = ["UP045"]
 "src/nvc/service/schemas.py" = ["UP045"]
+"src/nvc/types/*.py" = ["UP045"]
+"src/nvc/ingest/metadata.py" = ["UP045"]

@@ -3,7 +3,7 @@ import trimesh
 
 from nvc.reconstruct.carve import filter_metric_points_by_depth_consistency
 from nvc.reconstruct.fusion import MetricDepthFrames
-from nvc.reconstruct.meshing import cleanup_mesh, clip_mesh_below_floor, _component_face_ratio
+from nvc.reconstruct.meshing import _component_face_ratio, cleanup_mesh, clip_mesh_below_floor
 from nvc.types.config import PipelineConfig
 
 
