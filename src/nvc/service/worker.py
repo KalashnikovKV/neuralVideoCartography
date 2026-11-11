@@ -24,6 +24,7 @@ from sqlalchemy import select, update
 from sqlalchemy.engine import Engine
 
 from nvc.service.bundle import BundleError, BundleFiles, extract
+from nvc.service.capture_frame import write_capture_frame
 from nvc.service.db import jobs, now
 from nvc.service.settings import Settings
 from nvc.service.storage import LocalStore
@@ -161,51 +162,6 @@ def _metrics(out: Path) -> dict[str, Any]:
     }
 
 
-def _upright_turn(poses: Path) -> int | None:
-    """cv2 rotate code that turns the sensor-landscape frame upright, from the middle pose.
-
-    ARKit writes frames in sensor orientation whatever way the phone was held; world up
-    projected on the camera x/y axes tells which image edge is the top.
-    """
-    import cv2
-
-    from nvc.reconstruct.poses import load_pose_bundle
-
-    try:
-        frames = load_pose_bundle(poses).frames
-    except Exception:  # noqa: BLE001 - the photo is a convenience, not part of the package
-        return None
-    if not frames:
-        return None
-    transform = frames[len(frames) // 2].transform
-    right, up = transform[1, 0], transform[1, 1]
-    if abs(up) >= abs(right):
-        return None if up > 0 else cv2.ROTATE_180
-    return cv2.ROTATE_90_COUNTERCLOCKWISE if right > 0 else cv2.ROTATE_90_CLOCKWISE
-
-
-def _frame(video: Path, poses: Path, target: Path) -> bool:
-    """Middle frame of the clip, upright, for the photo next to the walk."""
-    try:
-        import cv2
-    except ImportError:
-        return False
-    capture = cv2.VideoCapture(str(video))
-    total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-    capture.set(cv2.CAP_PROP_POS_FRAMES, max(total // 2, 0))
-    ok, image = capture.read()
-    capture.release()
-    if not ok:
-        return False
-    turn = _upright_turn(poses)
-    if turn is not None:
-        image = cv2.rotate(image, turn)
-    height, width = image.shape[:2]
-    if width > 960:
-        image = cv2.resize(image, (960, round(height * 960 / width)))
-    return bool(cv2.imwrite(str(target), image, [cv2.IMWRITE_JPEG_QUALITY, 85]))
-
-
 def _reason(outcome: BuildOutcome) -> str:
     if outcome.error == "timeout":
         return TIMEOUT_REASON
@@ -268,7 +224,7 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
             return "fail"
 
         metrics = _metrics(out)
-        _frame(files.video, files.poses, out / "frame.jpg")
+        write_capture_frame(files.video, files.poses, files.metadata, out)
         with zipfile.ZipFile(out / "package.zip", "w", zipfile.ZIP_DEFLATED) as package:
             for name in PACKAGE:
                 package.write(out / name, name)

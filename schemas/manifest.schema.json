@@ -18,10 +18,17 @@
   "properties": {
     "schema_version": { "type": "string" },
     "pipeline_version": { "type": "string" },
+    "reconstruction_method": { "type": "string" },
     "created_at": { "type": "string", "format": "date-time" },
     "source_video": { "type": "string" },
     "units": { "const": "meters" },
     "up_axis": { "const": "Y" },
+    "centered": { "type": "boolean" },
+    "geometry_scale": { "const": 1.0 },
+    "capture_to_map_offset_m": {
+      "description": "Added to capture (ARKit world) coordinates to get map coordinates",
+      "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3
+    },
     "bounds": {
       "type": "object",
       "required": ["min", "max", "units", "up_axis"],

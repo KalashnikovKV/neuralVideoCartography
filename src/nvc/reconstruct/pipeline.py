@@ -55,6 +55,8 @@ class ReconstructResult:
     coverage: float
     method: str
     warnings: list[str]
+    # Added to capture (ARKit world) coordinates to get map coordinates: the map is centred.
+    capture_offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 class ReconstructionError(RuntimeError):
@@ -91,11 +93,14 @@ def reconstruct_geometry(
     except Exception as exc:
         raise ReconstructionError(f"Depth reconstruction failed ({exc}).") from exc
 
+    offset = -np.asarray(mesh.centroid, dtype=np.float64)
+    mesh = center_mesh(mesh)
     return ReconstructResult(
         mesh=mesh,
         coverage=_estimate_coverage(ingest, len(frames.frames)),
         method=method,
         warnings=[],
+        capture_offset_m=(float(offset[0]), float(offset[1]), float(offset[2])),
     )
 
 
@@ -188,7 +193,6 @@ def _reconstruct_from_frames(
     mesh = cap_straight_holes(mesh)
     _log(f"  straight hole caps: {before} -> {len(mesh.faces)} faces")
     mesh = _lay_zone_floor(mesh, config, floor_y if floor_y is not None else clip_y)
-    mesh = center_mesh(mesh)
     _log(f"[4/4] mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces")
     return mesh, method
 

@@ -70,4 +70,5 @@ def build_map(
         frame_count=ingest.frame_count,
         reconstruction_method=reconstructed.method,
         reconstruction_warnings=reconstructed.warnings,
+        capture_offset_m=reconstructed.capture_offset_m,
     )

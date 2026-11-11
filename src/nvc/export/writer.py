@@ -23,6 +23,7 @@ def export_artifact(
     frame_count: int,
     reconstruction_method: str = "unknown",
     reconstruction_warnings: Optional[list[str]] = None,
+    capture_offset_m: Optional[tuple[float, float, float]] = None,
 ) -> MapArtifact:
     """Write map artifact files to disk."""
     output_dir = output_dir.expanduser().resolve()
@@ -56,6 +57,7 @@ def export_artifact(
         bounds=bounds,
         reconstruction_method=reconstruction_method,
         centered=centered,
+        capture_offset_m=capture_offset_m,
     )
     manifest_json.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
@@ -127,9 +129,10 @@ def _build_manifest(
     bounds: dict,
     reconstruction_method: str,
     centered: bool,
+    capture_offset_m: Optional[tuple[float, float, float]] = None,
 ) -> dict:
     checksums = {path.name: _sha256(path) for path in files if path.exists()}
-    return {
+    manifest = {
         "schema_version": "1.0.0",
         "pipeline_version": __version__,
         "reconstruction_method": reconstruction_method,
@@ -149,6 +152,10 @@ def _build_manifest(
         "checksums": checksums,
         "config": pipeline_input.config.model_dump(),
     }
+    if capture_offset_m is not None:
+        # Capture (ARKit world) coordinates + this offset = map coordinates.
+        manifest["capture_to_map_offset_m"] = [float(value) for value in capture_offset_m]
+    return manifest
 
 
 def _sha256(path: Path) -> str:

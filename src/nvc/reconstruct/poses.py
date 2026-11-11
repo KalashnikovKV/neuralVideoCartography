@@ -113,6 +113,11 @@ def resolve_poses_for_frames(
     return resolved
 
 
+def pose_at(bundle: PoseBundle, timestamp_sec: float) -> np.ndarray:
+    """Camera-to-world pose at a moment of the video, interpolated between the nearest poses."""
+    return _interpolate_pose(timestamp_sec, bundle.timestamps, bundle.transforms)
+
+
 def _nearest_pose_gap(timestamp: float, pose_times: np.ndarray) -> float:
     if timestamp <= pose_times[0]:
         return float(pose_times[0] - timestamp)

@@ -58,6 +58,7 @@ PACKAGE_FILES = {
     "bounds.json": "application/json",
     "report.json": "application/json",
     "frame.jpg": "image/jpeg",
+    "frame.json": "application/json",
     "package.zip": "application/zip",
 }
 

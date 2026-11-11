@@ -34,6 +34,7 @@ def test_export_artifact_writes_expected_files(tmp_path: Path) -> None:
         frame_count=120,
         reconstruction_method="metric_depth_fusion",
         reconstruction_warnings=["test warning"],
+        capture_offset_m=(2.3, 0.1, -3.3),
     )
 
     assert artifact.exists()
@@ -47,6 +48,7 @@ def test_export_artifact_writes_expected_files(tmp_path: Path) -> None:
     assert manifest["up_axis"] == "Y"
     assert manifest["centered"] is True
     assert manifest["geometry_scale"] == 1.0
+    assert manifest["capture_to_map_offset_m"] == [2.3, 0.1, -3.3]
     assert set(manifest["files"]) == {"map", "collision", "bounds", "report"}
     assert "checksums" in manifest
     assert bounds["up_axis"] == "Y"
