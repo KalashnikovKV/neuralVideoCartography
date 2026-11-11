@@ -23,12 +23,18 @@ links (`POST /api/links`, single use, 10 min); the reusable test link shows only
 OpenAPI: `/api/docs`.
 
 ```bash
-docker compose up --build                         # Postgres + API (serves the SPA) + worker → http://localhost:8000
+docker compose up --build                         # Postgres + API + worker + web client (../nvc-walk) → http://localhost:8000
 docker compose exec api nvc-service login-link    # one-time browser link for a new device
 docker compose exec api nvc-service test-link     # issue / replace the test link
 docker compose exec api nvc-service add-reference /data/S1.zip --label S1
 docker compose exec api nvc-service purge         # delete jobs not opened for 90 days
 ```
+
+API and worker share one image (`Dockerfile`) and run as separate containers; the browser client
+has its own image in nvc-walk (nginx, forwards `/api` and `/t/` to the API) and is deployed apart.
+Each finished job also has `frame.jpg` and `frame.json`: the capture photo and its camera in map
+coordinates (`capture_to_map_offset_m` in the manifest), so the client can draw the map from the
+same spot.
 
 Without Docker (SQLite + `var/storage`): `pip install -e ".[full,service,dev]"`, then
 `nvc-service api` and `nvc-service worker` in two terminals and `npm run dev` in `../nvc-walk`

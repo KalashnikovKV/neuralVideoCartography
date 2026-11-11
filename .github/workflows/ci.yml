@@ -35,3 +35,14 @@ jobs:
         run: pip install -e ".[dev,service,worker]"
       - name: Pytest
         run: pytest -q
+
+  image:
+    name: Docker image
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the API and worker image
+        run: docker build -t nvc-service:ci .
+      - name: Check the geometry and service imports
+        run: docker run --rm nvc-service:ci python -c "import cv2, open3d, fastapi, nvc.service.api, nvc.service.worker"

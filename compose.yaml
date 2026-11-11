@@ -1,4 +1,6 @@
-# Local stack: Postgres, the API (also serves the browser client) and the build worker.
+# Local stack: Postgres, the API, the build worker and the browser client — each its own
+# container, as they are deployed. The client (nginx, image from ../nvc-walk) is the only
+# public port and forwards /api and /t/ to the API.
 #   docker compose up --build        → http://localhost:8000
 #   docker compose exec api nvc-service login-link
 # Secrets come from the environment (.env next to this file), never from the image.
@@ -8,6 +10,8 @@
 x-service-env: &service-env
   NVC_DATABASE_URL: postgresql://nvc:${POSTGRES_PASSWORD:-nvc-local}@db:5432/nvc
   NVC_PUBLIC_URL: ${NVC_PUBLIC_URL:-http://localhost:8000}
+  # The API sits behind the client's nginx: trust its X-Forwarded-For for rate limits.
+  NVC_FORWARDED_ALLOW_IPS: "*"
 
 services:
   db:
@@ -25,16 +29,11 @@ services:
 
   api:
     platform: linux/amd64
-    build:
-      context: .
-      additional_contexts:
-        walk: ../nvc-walk
+    build: .
     image: nvc-service:local
     environment: *service-env
     volumes:
       - storage:/data
-    ports:
-      - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -54,6 +53,17 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
+
+  web:
+    build: ../nvc-walk
+    image: nvc-walk:local
+    environment:
+      NVC_API_URL: http://api:8000
+    ports:
+      - "8000:80"
+    depends_on:
+      api:
+        condition: service_healthy
 
 volumes:
   db:

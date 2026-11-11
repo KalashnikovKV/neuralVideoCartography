@@ -13,7 +13,8 @@ pytest tests/unit/test_fusion.py   # single file
 ruff check src tests && ruff format src tests
 nvc build <video.mp4> --poses poses.json --metadata metadata.json
 nvc validate nvc-results/<run>
-nvc-service api | worker          # job service, SQLite + var/ without env; docker compose up for Postgres
+nvc-service api | worker          # job service, SQLite + var/ without env
+docker compose up --build          # Postgres + API + worker + web client from ../nvc-walk (own image)
 ```
 
 ## Layout
