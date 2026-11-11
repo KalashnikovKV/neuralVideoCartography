@@ -87,6 +87,12 @@ def test_missing_parts_reads_root_or_one_folder() -> None:
     assert missing_parts(names(bundle_bytes(depth=False))) == ["глубина LiDAR"]
 
 
+def test_health_answers_without_session(client: TestClient) -> None:
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_upload_rejects_incomplete_bundle(client: TestClient) -> None:
     response = upload(client, bundle_bytes(depth=False), device(client))
     assert response.status_code == 400
@@ -99,6 +105,24 @@ def test_same_capture_returns_the_existing_job(client: TestClient) -> None:
     again = upload(client, bundle_bytes(), phone)
     assert first.status_code == 201 and first.json()["status"] == "queued"
     assert again.status_code == 200 and again.json()["id"] == first.json()["id"]
+
+
+def test_same_capture_after_a_failure_is_built_again(
+    client: TestClient, settings: Settings
+) -> None:
+    phone = device(client)
+    job_id = upload(client, bundle_bytes(), phone).json()["id"]
+
+    def crash(*_: object) -> worker.BuildOutcome:
+        return worker.BuildOutcome("crash", "build process exited without an outcome")
+
+    assert run_queued(settings, crash) == "fail"
+
+    again = upload(client, bundle_bytes(), phone)
+    assert again.status_code == 201
+    assert again.json()["id"] == job_id
+    assert again.json()["status"] == "queued" and again.json()["reason"] is None
+    assert worker.claim(connect(settings.database_url)) == job_id
 
 
 def test_one_time_link_signs_in_once_and_only_by_post(client: TestClient) -> None:

@@ -2,6 +2,8 @@
 #   docker compose up --build        → http://localhost:8000
 #   docker compose exec api nvc-service login-link
 # Secrets come from the environment (.env next to this file), never from the image.
+# API and worker run as linux/amd64, like the servers: Open3D 0.18 for Linux arm64 crashes
+# in TSDF fusion, so on Apple silicon Docker runs them through Rosetta.
 
 x-service-env: &service-env
   NVC_DATABASE_URL: postgresql://nvc:${POSTGRES_PASSWORD:-nvc-local}@db:5432/nvc
@@ -22,6 +24,7 @@ services:
       retries: 30
 
   api:
+    platform: linux/amd64
     build:
       context: .
       additional_contexts:
@@ -36,11 +39,12 @@ services:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/openapi.json')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
       interval: 3s
       retries: 20
 
   worker:
+    platform: linux/amd64
     image: nvc-service:local
     command: ["nvc-service", "worker"]
     environment: *service-env

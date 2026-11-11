@@ -19,7 +19,7 @@ from typing import Any, Literal, Optional, cast
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -44,6 +44,7 @@ from nvc.service.security import (
 )
 from nvc.service.settings import Settings, load_settings
 from nvc.service.storage import LocalStore
+from nvc.service.worker import INTERNAL_REASON
 
 SESSION_COOKIE = "nvc_session"
 MAX_ACTIVE_JOBS = 3
@@ -204,6 +205,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         set_session(response, session)
         return response
 
+    @app.get("/api/health", include_in_schema=False)
+    def health() -> dict[str, str]:
+        """Liveness for the container healthcheck: the API answers and the database is reachable."""
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return {"status": "ok"}
+
     @app.get("/t/{token}", include_in_schema=False)
     def open_test_link(token: str, request: Request) -> RedirectResponse:
         """The reusable test link: read-only reference jobs, so a plain GET is safe."""
@@ -236,7 +244,11 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def create_job(
         response: Response, bundle: UploadFile = File(...), who: Caller = Depends(caller)
     ) -> schemas.Job:
-        """Queue a capture bundle (zip). The same bundle again returns the existing job."""
+        """Queue a capture bundle (zip).
+
+        The same bundle again returns the existing job; after a service error it queues that job
+        again. A capture that failed on its own merits keeps its reason: it needs a new capture.
+        """
         if who.kind == OWNER_REFERENCE:
             raise HTTPException(403, "По тестовой ссылке можно только смотреть эталоны.")
         throttle("uploads", who.owner_id)
@@ -270,6 +282,27 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
             sha = digest.hexdigest()
             with engine.begin() as conn:
                 existing = conn.execute(same_capture(who.owner_id, sha)).first()
+            if existing and existing.reason == INTERNAL_REASON:
+                # The service failed, not the capture: «Отправь съёмку ещё раз» builds it again.
+                store.put(f"captures/{existing.id}.zip", path)
+                with engine.begin() as conn:
+                    conn.execute(
+                        update(jobs)
+                        .where(jobs.c.id == existing.id)
+                        .values(
+                            status="queued",
+                            attempts=0,
+                            method=None,
+                            reason=None,
+                            detail=None,
+                            metrics=None,
+                            started_at=None,
+                            finished_at=None,
+                            last_opened_at=now(),
+                        )
+                    )
+                    row = conn.execute(select(jobs).where(jobs.c.id == existing.id)).one()
+                return job_out(row)
             if existing:
                 response.status_code = 200
                 return job_out(existing)
