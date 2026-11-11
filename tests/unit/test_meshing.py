@@ -221,3 +221,60 @@ def test_straight_cap_closes_an_interior_hole_and_leaves_the_rim() -> None:
     assert len(capped.faces) > len(floor.faces)
     hole = [index[2, 2], index[3, 2], index[3, 3], index[2, 3]]
     assert np.allclose(capped.vertices[hole, 1], 0.0)
+
+
+def test_straight_cap_closes_a_hole_in_a_steep_wall() -> None:
+    # A wall standing on the floor; from above its opening is a line, not an area.
+    xs = np.linspace(-0.2, 0.2, 5)
+    ys = np.linspace(0.0, 0.4, 5)
+    index = {(i, j): i * 5 + j for i in range(5) for j in range(5)}
+    verts = [[x, y, 0.0] for x in xs for y in ys]
+    faces = []
+    for i in range(4):
+        for j in range(4):
+            if i in (1, 2) and j in (1, 2):
+                continue
+            a, b = index[i, j], index[i + 1, j]
+            c, d = index[i + 1, j + 1], index[i, j + 1]
+            faces.append([a, b, d])
+            faces.append([b, c, d])
+    wall = trimesh.Trimesh(vertices=np.array(verts), faces=np.array(faces), process=False)
+    rim_edges = 16
+
+    capped = cap_straight_holes(wall, max_span_m=0.4)
+
+    open_edges = trimesh.grouping.group_rows(capped.edges_sorted, require_count=1)
+    assert len(open_edges) == rim_edges
+    assert capped.is_winding_consistent
+
+
+def test_straight_cap_closes_a_hole_that_bends_around_the_object() -> None:
+    # A wall wrapped around three sides of a box; the opening turns both corners.
+    def around(s: float) -> tuple[float, float]:
+        if s <= 0.3:
+            return 0.0, 0.3 - s
+        if s <= 0.5:
+            return s - 0.3, 0.0
+        return 0.2, s - 0.5
+
+    ss = np.linspace(0.0, 0.8, 17)
+    ys = np.linspace(0.0, 0.15, 4)
+    index = {(i, j): i * len(ys) + j for i in range(len(ss)) for j in range(len(ys))}
+    verts = [[around(s)[0], y, around(s)[1]] for s in ss for y in ys]
+    faces = []
+    for i in range(len(ss) - 1):
+        for j in range(len(ys) - 1):
+            if 4 <= i <= 11 and j == 1:
+                continue
+            a, b = index[i, j], index[i + 1, j]
+            c, d = index[i + 1, j + 1], index[i, j + 1]
+            faces.append([a, b, d])
+            faces.append([b, c, d])
+    wall = trimesh.Trimesh(vertices=np.array(verts), faces=np.array(faces), process=False)
+    rim_edges = 2 * (len(ss) - 1) + 2 * (len(ys) - 1)
+
+    capped = cap_straight_holes(wall, max_span_m=0.4)
+
+    open_edges = trimesh.grouping.group_rows(capped.edges_sorted, require_count=1)
+    assert len(open_edges) == rim_edges
+    assert capped.is_winding_consistent

@@ -271,27 +271,16 @@ def _cap_holes_once(mesh: trimesh.Trimesh, max_span_m: float) -> trimesh.Trimesh
     boundary = _directed_boundary(mesh)
     colors = _vertex_colors(mesh)
     caps: list[list[int]] = []
-    extra: list[np.ndarray] = []
-    extra_colors: list[np.ndarray] = []
     for index, loop in enumerate(loops):
         if index == outer or spans[index] > max_span_m:
             continue
-        faces, center = _straight_cap(loop, mesh.vertices, boundary)
-        if center is not None:
-            center_index = len(mesh.vertices) + len(extra)
-            extra.append(center)
-            faces = [[center_index if vertex < 0 else vertex for vertex in face] for face in faces]
-            if colors is not None:
-                extra_colors.append(_mean_color(colors[np.asarray(loop, dtype=np.int64)]))
-        caps.extend(faces)
+        caps.extend(_straight_cap(loop, mesh.vertices, boundary))
     if not caps:
         return mesh
     capped = mesh.copy()
-    if extra:
-        capped.vertices = np.vstack([capped.vertices, np.asarray(extra, dtype=np.float64)])
     capped.faces = np.vstack([capped.faces, np.asarray(caps, dtype=np.int64)])
-    if colors is not None and extra_colors:
-        set_vertex_colors(capped, np.vstack([colors, np.asarray(extra_colors, dtype=np.uint8)]))
+    if colors is not None:
+        set_vertex_colors(capped, colors)
     return capped
 
 
@@ -384,49 +373,90 @@ def _straight_cap(
     loop: list[int],
     vertices: np.ndarray,
     boundary: set[tuple[int, int]],
-) -> tuple[list[list[int]], np.ndarray | None]:
-    """Close one opening with straight edges. A negative index is a new center vertex."""
+) -> list[list[int]]:
+    """Close one opening with straight edges between its rim vertices.
+
+    A flat opening is triangulated in its own plane (a hole in a steep wall seen
+    from above is a line, not an area). An opening that bends around the object
+    has no such plane; it gets the triangulation of least area.
+    """
     polygon = list(loop)
     if _follows_boundary(polygon, boundary) is True:
         polygon.reverse()
+    faces = _ear_clip_either_way(polygon, _onto_loop_plane(polygon, vertices))
+    if _closes_loop(faces, polygon):
+        return faces
+    return _least_area_cap(polygon, vertices)
+
+
+def _ear_clip_either_way(polygon: list[int], vertices: np.ndarray) -> list[list[int]]:
     faces = _ear_clip(polygon, vertices)
-    if not faces:
-        flipped = _ear_clip(list(reversed(polygon)), vertices)
-        faces = [face[::-1] for face in flipped]
     if faces:
-        return faces, None
-    center = _fan_center(polygon, vertices)
-    if center is None:
-        return [], None
+        return faces
+    flipped = _ear_clip(list(reversed(polygon)), vertices)
+    return [face[::-1] for face in flipped]
+
+
+def _onto_loop_plane(loop: list[int], vertices: np.ndarray) -> np.ndarray:
+    """Copy of ``vertices`` with the loop laid into the X–Z plane along its best-fit plane.
+
+    The 2D helpers read X and Z, so the loop's in-plane axes go there and Y becomes 0.
+    """
+    rows = np.asarray(loop, dtype=np.int64)
+    points = np.asarray(vertices[rows], dtype=np.float64)
+    offsets = points - points.mean(axis=0)
+    _, _, axes = np.linalg.svd(offsets, full_matrices=False)
+    flat = np.array(vertices, dtype=np.float64)
+    flat[rows] = np.column_stack([offsets @ axes[0], np.zeros(len(rows)), offsets @ axes[1]])
+    return flat
+
+
+def _closes_loop(faces: list[list[int]], polygon: list[int]) -> bool:
+    """Every rim edge is used by exactly one cap triangle (none skipped as collinear)."""
+    if len(faces) != len(polygon) - 2:
+        return False
+    used: dict[frozenset[int], int] = {}
+    for face in faces:
+        for index in range(3):
+            edge = frozenset((face[index], face[(index + 1) % 3]))
+            used[edge] = used.get(edge, 0) + 1
     count = len(polygon)
-    fan = [[polygon[index], polygon[(index + 1) % count], -1] for index in range(count)]
-    return fan, center
+    return all(
+        used.get(frozenset((polygon[index], polygon[(index + 1) % count]))) == 1
+        for index in range(count)
+    )
 
 
-def _fan_center(loop: list[int], vertices: np.ndarray) -> np.ndarray | None:
-    """Middle of the opening, only when that point lies inside the rim."""
-    points = vertices[np.asarray(loop, dtype=np.int64)]
-    center = points.mean(axis=0)
-    if not _inside_xz(center, loop, vertices):
-        return None
-    return center
+def _least_area_cap(polygon: list[int], vertices: np.ndarray) -> list[list[int]]:
+    """Triangulation of the rim with the least total area (dynamic programming, O(n³)).
 
-
-def _inside_xz(point: np.ndarray, loop: list[int], vertices: np.ndarray) -> bool:
-    x = float(point[0])
-    z = float(point[2])
-    inside = False
-    count = len(loop)
-    for index in range(count):
-        start = vertices[loop[index]]
-        end = vertices[loop[(index + 1) % count]]
-        z1, z2 = float(start[2]), float(end[2])
-        if (z1 > z) == (z2 > z):
+    Triangles keep the rim order, so the cap winds like the faces around it.
+    """
+    points = np.asarray(vertices[np.asarray(polygon, dtype=np.int64)], dtype=np.float64)
+    count = len(points)
+    cost = np.zeros((count, count))
+    split = np.zeros((count, count), dtype=np.int64)
+    for gap in range(2, count):
+        for start in range(count - gap):
+            end = start + gap
+            middle = np.arange(start + 1, end)
+            areas = 0.5 * np.linalg.norm(
+                np.cross(points[middle] - points[start], points[end] - points[start]), axis=1
+            )
+            totals = cost[start, middle] + cost[middle, end] + areas
+            best = int(np.argmin(totals))
+            cost[start, end] = totals[best]
+            split[start, end] = middle[best]
+    faces: list[list[int]] = []
+    pending = [(0, count - 1)]
+    while pending:
+        start, end = pending.pop()
+        if end - start < 2:
             continue
-        x_cross = float(start[0]) + (z - z1) / (z2 - z1) * (float(end[0]) - float(start[0]))
-        if x < x_cross:
-            inside = not inside
-    return inside
+        middle = int(split[start, end])
+        faces.append([polygon[start], polygon[middle], polygon[end]])
+        pending.extend([(start, middle), (middle, end)])
+    return faces
 
 
 def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
@@ -434,11 +464,6 @@ def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
     if colors is None or len(colors) != len(mesh.vertices):
         return None
     return np.asarray(colors)
-
-
-def _mean_color(colors: np.ndarray) -> np.ndarray:
-    mixed = np.mean(colors.astype(np.float64), axis=0)
-    return np.clip(np.rint(mixed), 0, 255).astype(np.uint8)
 
 
 def _follows_boundary(loop: list[int], boundary: set[tuple[int, int]]) -> bool | None:
