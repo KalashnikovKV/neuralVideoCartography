@@ -80,8 +80,9 @@ def reconstruct_geometry(
     if frames is None or not frames.frames:
         raise ReconstructionError("Could not extract frames from the video.")
 
-    if not _ml_deps_available():
-        raise ReconstructionError('ML dependencies missing. Install with: pip install -e ".[full]"')
+    if not _geometry_deps_available():
+        msg = 'Geometry dependencies missing. Install with: pip install -e ".[worker]"'
+        raise ReconstructionError(msg)
 
     try:
         mesh, method = _reconstruct_from_frames(frames, config, poses_path, depth_index_path)
@@ -141,6 +142,9 @@ def _reconstruct_from_frames(
             f"[1/4] depth estimation ({len(batch.frames)} frames, {config.depth_model}, "
             f"poses={pose_bundle.source})..."
         )
+        if not _depth_model_available():
+            msg = 'No device depth and no depth model. Install with: pip install -e ".[full]"'
+            raise ReconstructionError(msg)
         estimator = DepthEstimator(model_name=config.depth_model)
         depth_maps = estimate_depth_maps(batch, estimator, config)
 
@@ -293,10 +297,19 @@ def center_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return centered
 
 
-def _ml_deps_available() -> bool:
+def _geometry_deps_available() -> bool:
+    """OpenCV and Open3D: enough for captures with device (LiDAR) depth."""
     try:
         import cv2  # noqa: F401
         import open3d  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _depth_model_available() -> bool:
+    """PyTorch and transformers: needed only to estimate depth when the capture has none."""
+    try:
         import torch  # noqa: F401
         import transformers  # noqa: F401
     except ImportError:
