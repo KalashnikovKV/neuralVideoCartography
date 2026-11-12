@@ -4,9 +4,9 @@ Access: the phone sends ``Authorization: Bearer <device key>``; the browser carr
 session cookie from a one-time or test link. A job of another owner answers 404, the
 same as a job that does not exist.
 
+Jobs are read from the ``v_job_status`` view and package files from ``artifacts``.
 Responses are typed by ``nvc.service.schemas``; nvc-walk generates its client types from
-``/api/openapi.json``. Route signatures keep ``Optional``: FastAPI evaluates them at runtime
-on Python 3.9.
+``/api/openapi.json``.
 """
 
 from __future__ import annotations
@@ -15,22 +15,28 @@ import hashlib
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Optional, cast
+from typing import Any, Literal, cast
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
-from sqlalchemy import func, insert, select, text, update
+from sqlalchemy import and_, func, insert, select, text, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
 from nvc.service import access, schemas
-from nvc.service.bundle import BundleError, missing_parts, zip_names
+from nvc.service.bundle import BundleError, capture_info, missing_parts, zip_names
 from nvc.service.db import (
+    ACTIVE_STATUSES,
+    FAULT_SERVICE,
     LINK_ONCE,
     LINK_TEST,
     OWNER_REFERENCE,
-    aware,
+    artifact_kinds,
+    artifacts,
+    captures,
     connect,
+    failure_reasons,
+    job_status_view,
     jobs,
     new_job_id,
     now,
@@ -44,22 +50,11 @@ from nvc.service.security import (
 )
 from nvc.service.settings import Settings, load_settings
 from nvc.service.storage import LocalStore
-from nvc.service.worker import INTERNAL_REASON
 
 SESSION_COOKIE = "nvc_session"
 MAX_ACTIVE_JOBS = 3
 TOO_MANY: dict[int | str, dict[str, Any]] = {
     429: {"model": schemas.Problem, "description": "Rate limit or active job quota"}
-}
-PACKAGE_FILES = {
-    "map.glb": "model/gltf-binary",
-    "collision.glb": "model/gltf-binary",
-    "manifest.json": "application/json",
-    "bounds.json": "application/json",
-    "report.json": "application/json",
-    "frame.jpg": "image/jpeg",
-    "frame.json": "application/json",
-    "package.zip": "application/zip",
 }
 
 
@@ -78,23 +73,52 @@ NOT_FOUND: dict[int | str, dict[str, Any]] = {
 
 
 def job_out(row: Any) -> schemas.Job:
+    """A ``v_job_status`` row as the API answer."""
+    metrics = None
+    if row.visual_triangles is not None:
+        metrics = schemas.Metrics(
+            visual_triangles=row.visual_triangles,
+            collision_triangles=row.collision_triangles,
+            map_bytes=row.map_bytes,
+            collision_bytes=row.collision_bytes,
+            zone_m=(float(row.zone_x_m), float(row.zone_z_m)),
+            height_m=float(row.height_m),
+            coverage=float(row.coverage) if row.coverage is not None else None,
+            frame_count=row.frame_count,
+            warnings=list(row.warnings),
+        )
     return schemas.Job(
-        id=row.id,
+        id=row.job_id,
         label=row.label,
         status=row.status,
         method=row.method,
         reason=row.reason,
-        metrics=row.metrics,
-        created_at=aware(row.created_at),
-        finished_at=aware(row.finished_at) if row.finished_at else None,
+        metrics=metrics,
+        created_at=row.created_at,
+        finished_at=row.finished_at,
     )
 
 
-def same_capture(owner_id: str, sha: str) -> Any:
-    return select(jobs).where(jobs.c.owner_id == owner_id, jobs.c.capture_sha256 == sha)
+def job_row(job_id: str) -> Any:
+    return select(job_status_view).where(job_status_view.c.job_id == job_id)
 
 
-def create_app(settings: Optional[Settings] = None) -> FastAPI:
+def latest_job(owner_id: str, sha: str) -> Any:
+    """The newest job of this owner's capture with that hash, with the fault of its rejection."""
+    return (
+        select(jobs.c.id, jobs.c.status, failure_reasons.c.fault, captures.c.storage_key)
+        .select_from(
+            captures.join(jobs, jobs.c.capture_id == captures.c.id).outerjoin(
+                failure_reasons, failure_reasons.c.code == jobs.c.failure_code
+            )
+        )
+        .where(captures.c.owner_id == owner_id, captures.c.sha256 == sha)
+        .order_by(jobs.c.created_at.desc())
+        .limit(1)
+    )
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
     engine: Engine = connect(settings.database_url)
     store = LocalStore(settings.storage_dir / "objects")
@@ -131,7 +155,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     def caller(
         request: Request,
-        authorization: Optional[str] = Header(default=None),
+        authorization: str | None = Header(default=None),
     ) -> Caller:
         with engine.begin() as conn:
             if authorization and authorization.startswith("Bearer "):
@@ -148,7 +172,7 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def own_job(job_id: str, who: Caller) -> Any:
         with engine.begin() as conn:
             row = conn.execute(
-                select(jobs).where(jobs.c.id == job_id, jobs.c.owner_id == who.owner_id)
+                job_row(job_id).where(job_status_view.c.owner_id == who.owner_id)
             ).first()
         if row is None:
             raise HTTPException(404, "Задание не найдено.")
@@ -256,8 +280,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         with engine.begin() as conn:
             active = conn.execute(
                 select(func.count())
-                .select_from(jobs)
-                .where(jobs.c.owner_id == who.owner_id, jobs.c.status.in_(("queued", "running")))
+                .select_from(jobs.join(captures, jobs.c.capture_id == captures.c.id))
+                .where(captures.c.owner_id == who.owner_id, jobs.c.status.in_(ACTIVE_STATUSES))
             ).scalar_one()
         if active >= MAX_ACTIVE_JOBS:
             raise HTTPException(429, "Дождитесь окончания текущих сборок: их уже три.")
@@ -282,10 +306,10 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                 )
             sha = digest.hexdigest()
             with engine.begin() as conn:
-                existing = conn.execute(same_capture(who.owner_id, sha)).first()
-            if existing and existing.reason == INTERNAL_REASON:
+                existing = conn.execute(latest_job(who.owner_id, sha)).first()
+            if existing and existing.status == "fail" and existing.fault == FAULT_SERVICE:
                 # The service failed, not the capture: «Отправь съёмку ещё раз» builds it again.
-                store.put(f"captures/{existing.id}.zip", path)
+                store.put(existing.storage_key, path)
                 with engine.begin() as conn:
                     conn.execute(
                         update(jobs)
@@ -294,53 +318,70 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                             status="queued",
                             attempts=0,
                             method=None,
-                            reason=None,
+                            failure_code=None,
                             detail=None,
-                            metrics=None,
                             started_at=None,
                             finished_at=None,
                             last_opened_at=now(),
                         )
                     )
-                    row = conn.execute(select(jobs).where(jobs.c.id == existing.id)).one()
+                    row = conn.execute(job_row(existing.id)).one()
                 return job_out(row)
             if existing:
+                with engine.begin() as conn:
+                    row = conn.execute(job_row(existing.id)).one()
                 response.status_code = 200
-                return job_out(existing)
+                return job_out(row)
             job_id = new_job_id()
-            store.put(f"captures/{job_id}.zip", path)
+            key = f"captures/{job_id}.zip"
+            info = capture_info(path)
+            store.put(key, path)
         moment = now()
         try:
             with engine.begin() as conn:
+                capture_id = conn.execute(
+                    insert(captures)
+                    .values(
+                        owner_id=who.owner_id,
+                        sha256=sha,
+                        size_bytes=size,
+                        storage_key=key,
+                        uploaded_at=moment,
+                        **info,
+                    )
+                    .returning(captures.c.id)
+                ).scalar_one()
                 conn.execute(
                     insert(jobs).values(
                         id=job_id,
-                        owner_id=who.owner_id,
-                        capture_sha256=sha,
+                        capture_id=capture_id,
                         status="queued",
                         created_at=moment,
                         last_opened_at=moment,
                     )
                 )
-                row = conn.execute(select(jobs).where(jobs.c.id == job_id)).one()
+                row = conn.execute(job_row(job_id)).one()
         except IntegrityError:
-            store.delete_prefix(f"captures/{job_id}.zip")
+            # The same capture arrived twice at once: the other request created the job.
+            store.delete_prefix(key)
             with engine.begin() as conn:
-                row = conn.execute(same_capture(who.owner_id, sha)).one()
+                existing = conn.execute(latest_job(who.owner_id, sha)).one()
+                row = conn.execute(job_row(existing.id)).one()
             response.status_code = 200
         return job_out(row)
 
     @app.get("/api/jobs", responses=UNAUTHORIZED)
     def list_jobs(
-        status: Optional[schemas.JobStatus] = None,
+        status: schemas.JobStatus | None = None,
         who: Caller = Depends(caller),
     ) -> list[schemas.Job]:
         """Jobs of the caller, newest first."""
-        query = select(jobs).where(jobs.c.owner_id == who.owner_id)
+        view = job_status_view
+        query = select(view).where(view.c.owner_id == who.owner_id)
         if status:
-            query = query.where(jobs.c.status == status)
+            query = query.where(view.c.status == status)
         with engine.begin() as conn:
-            rows = conn.execute(query.order_by(jobs.c.created_at.desc())).all()
+            rows = conn.execute(query.order_by(view.c.created_at.desc())).all()
         return [job_out(row) for row in rows]
 
     @app.get("/api/jobs/{job_id}", responses={**UNAUTHORIZED, **NOT_FOUND})
@@ -363,12 +404,28 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     def job_file(job_id: str, name: str, who: Caller = Depends(caller)) -> Response:
         """Package files of a successful job; a failed job has nothing to download."""
         row = own_job(job_id, who)
-        if name not in PACKAGE_FILES:
+        with engine.begin() as conn:
+            found = conn.execute(
+                select(artifact_kinds.c.media_type, artifacts.c.storage_key)
+                .select_from(
+                    artifact_kinds.outerjoin(
+                        artifacts,
+                        and_(
+                            artifacts.c.kind == artifact_kinds.c.name,
+                            artifacts.c.job_id == job_id,
+                        ),
+                    )
+                )
+                .where(artifact_kinds.c.name == name)
+            ).first()
+        if found is None:
             raise HTTPException(404, "Такого файла в пакете нет.")
         if row.status != "success":
             raise HTTPException(409, "Пакет есть только у готового задания.")
+        if found.storage_key is None:
+            raise HTTPException(404, "Такого файла в пакете нет.")
         download = f"{job_id}.zip" if name == "package.zip" else None
-        return store.response(f"packages/{job_id}/{name}", PACKAGE_FILES[name], download)
+        return store.response(found.storage_key, found.media_type, download)
 
     if settings.web_dir is not None:
         web_dir = settings.web_dir.resolve()

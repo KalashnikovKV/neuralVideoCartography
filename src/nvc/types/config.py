@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 from pydantic import BaseModel, Field
 
@@ -34,10 +33,10 @@ class PipelineConfig(BaseModel):
     depth_confidence_min: int = Field(default=1, ge=0, le=2)
     metric_depth_stride: int = Field(default=2, ge=1, le=8)
     max_depth_timestamp_gap_sec: float = Field(default=0.2, gt=0.0, le=2.0)
-    floor_y_m: Optional[float] = Field(default=None)
+    floor_y_m: float | None = Field(default=None)
     floor_clip_margin_m: float = Field(default=0.03, ge=0.0, le=0.5)
-    zone_size_m: Optional[float] = Field(default=None, gt=0.1, le=10.0)
-    zone_center_m: Optional[list[float]] = Field(default=None, min_length=3, max_length=3)
+    zone_size_m: float | None = Field(default=None, gt=0.1, le=10.0)
+    zone_center_m: list[float] | None = Field(default=None, min_length=3, max_length=3)
     support_clip_margin_m: float = Field(default=0.02, ge=0.0, le=0.5)
 
     bridge_mesh_gaps: bool = Field(default=True)
@@ -59,8 +58,8 @@ class PipelineInput(BaseModel):
     """Input bundle accepted by the pipeline."""
 
     video: Path
-    poses: Optional[Path] = None
-    metadata: Optional[Path] = None
+    poses: Path | None = None
+    metadata: Path | None = None
     config: PipelineConfig = Field(default_factory=PipelineConfig)
 
     model_config = {"arbitrary_types_allowed": True}

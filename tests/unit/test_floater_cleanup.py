@@ -1,3 +1,5 @@
+from typing import cast
+
 import numpy as np
 import trimesh
 
@@ -21,7 +23,7 @@ def test_component_face_ratio_tightens_for_small_zone() -> None:
 def test_cleanup_mesh_drops_small_floaters_for_small_zone() -> None:
     floor = _box_mesh([0, 0, 0], size=(1.2, 0.05, 1.2))
     floater = _box_mesh([0, 0.6, 0], size=(0.08, 0.08, 0.08))
-    mesh = trimesh.util.concatenate([floor, floater])
+    mesh = cast(trimesh.Trimesh, trimesh.util.concatenate([floor, floater]))
 
     config = PipelineConfig(small_zone_capture=True, bridge_mesh_gaps=False)
     cleaned = cleanup_mesh(mesh, config=config)

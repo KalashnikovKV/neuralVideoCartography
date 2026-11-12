@@ -1,3 +1,5 @@
+from typing import cast
+
 import numpy as np
 import trimesh
 
@@ -39,7 +41,7 @@ def test_bridge_mesh_gaps_adds_geometry_between_parts() -> None:
     upper = trimesh.creation.box(extents=[0.12, 0.12, 0.12])
     upper.apply_translation([0.0, 0.18, 0.0])
 
-    mesh = trimesh.util.concatenate([lower, upper])
+    mesh = cast(trimesh.Trimesh, trimesh.util.concatenate([lower, upper]))
     assert mesh.body_count == 2
 
     bridged = bridge_mesh_gaps(mesh, max_gap_m=0.12, min_gap_m=0.01)
@@ -51,6 +53,6 @@ def test_bridge_mesh_gaps_skips_distant_parts() -> None:
     upper = trimesh.creation.box(extents=[0.1, 0.1, 0.1])
     upper.apply_translation([0.0, 0.8, 0.0])
 
-    mesh = trimesh.util.concatenate([lower, upper])
+    mesh = cast(trimesh.Trimesh, trimesh.util.concatenate([lower, upper]))
     bridged = bridge_mesh_gaps(mesh, max_gap_m=0.1, min_gap_m=0.01)
     assert len(bridged.faces) == len(mesh.faces)

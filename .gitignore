@@ -21,3 +21,9 @@ nvc-results/
 .vscode/
 .DS_Store
 var/
+
+# Secrets: passwords live in .env (see .env.example), never in git
+.env
+
+# Generated page of the UX specification (the PDF is committed)
+docs/ux/spec.html

@@ -1,8 +1,7 @@
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
 import trimesh
 
@@ -22,8 +21,8 @@ def export_artifact(
     coverage: float,
     frame_count: int,
     reconstruction_method: str = "unknown",
-    reconstruction_warnings: Optional[list[str]] = None,
-    capture_offset_m: Optional[tuple[float, float, float]] = None,
+    reconstruction_warnings: list[str] | None = None,
+    capture_offset_m: tuple[float, float, float] | None = None,
 ) -> MapArtifact:
     """Write map artifact files to disk."""
     output_dir = output_dir.expanduser().resolve()
@@ -129,14 +128,14 @@ def _build_manifest(
     bounds: dict,
     reconstruction_method: str,
     centered: bool,
-    capture_offset_m: Optional[tuple[float, float, float]] = None,
+    capture_offset_m: tuple[float, float, float] | None = None,
 ) -> dict:
     checksums = {path.name: _sha256(path) for path in files if path.exists()}
     manifest = {
         "schema_version": "1.0.0",
         "pipeline_version": __version__,
         "reconstruction_method": reconstruction_method,
-        "created_at": datetime.now(tz=timezone.utc).isoformat(),
+        "created_at": datetime.now(tz=UTC).isoformat(),
         "source_video": str(pipeline_input.video),
         "units": "meters",
         "up_axis": "Y",

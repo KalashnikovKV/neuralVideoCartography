@@ -1,3 +1,5 @@
+from typing import cast
+
 import numpy as np
 import trimesh
 
@@ -99,7 +101,9 @@ def test_floor_underside_goes_and_the_object_shell_stays() -> None:
     floor_down = _sheet(-0.02, normal_up=False)
     object_down = _sheet(0.08, normal_up=False, scale=0.1)
     object_up = _sheet(0.2, normal_up=True, scale=0.1)
-    mesh = trimesh.util.concatenate([floor_up, floor_down, object_down, object_up])
+    mesh = cast(
+        trimesh.Trimesh, trimesh.util.concatenate([floor_up, floor_down, object_down, object_up])
+    )
 
     floor_y = dominant_floor_y(mesh)
     assert floor_y is not None

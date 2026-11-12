@@ -1,0 +1,146 @@
+---
+title: NVC Maps job service — logical schema (PostgreSQL)
+config:
+  er:
+    layoutDirection: LR
+---
+erDiagram
+    owners ||--o{ captures : "uploads"
+    owners ||--o{ links : "is opened by"
+    links ||--o{ sessions : "opens"
+    captures ||--|{ jobs : "is built by"
+    job_statuses ||--o{ jobs : "status of"
+    failure_reasons |o--o{ jobs : "rejects"
+    jobs ||--o| job_metrics : "measured by"
+    jobs ||--o{ job_warnings : "warned by"
+    jobs ||--o{ job_checks : "checked by"
+    quality_checks ||--o{ job_checks : "applied in"
+    jobs ||--o{ artifacts : "produces"
+    artifact_kinds ||--o{ artifacts : "kind of"
+    jobs ||--o{ job_events : "history"
+    job_statuses ||--o{ job_events : "to / from"
+
+    owners {
+        uuid id PK
+        text kind "device | reference"
+        char64 key_hash UK "SHA-256 of device key"
+        timestamptz created_at
+    }
+    links {
+        char64 token_hash PK
+        uuid owner_id FK
+        text kind "once | test"
+        timestamptz created_at
+        timestamptz expires_at
+        timestamptz used_at
+        timestamptz revoked_at
+    }
+    sessions {
+        char64 token_hash PK
+        char64 link_hash FK
+        timestamptz created_at
+        timestamptz expires_at
+    }
+    captures {
+        bigint id PK
+        uuid owner_id FK "UK with sha256"
+        char64 sha256
+        text label
+        bigint size_bytes
+        numeric duration_sec
+        int video_width
+        int video_height
+        int depth_frames
+        text storage_key UK
+        timestamptz uploaded_at
+    }
+    jobs {
+        text id PK "job_ + 12 hex"
+        bigint capture_id FK
+        text status FK
+        text failure_code FK
+        text detail
+        text method
+        smallint attempts
+        timestamptz created_at
+        timestamptz started_at
+        timestamptz finished_at
+        timestamptz last_opened_at
+    }
+    job_metrics {
+        text job_id PK, FK
+        int visual_triangles
+        int collision_triangles
+        bigint map_bytes
+        bigint collision_bytes
+        numeric zone_x_m
+        numeric zone_z_m
+        numeric height_m
+        numeric coverage
+        int frame_count
+    }
+    job_warnings {
+        text job_id PK, FK
+        smallint position PK
+        text message
+    }
+    job_checks {
+        text job_id PK, FK
+        text check_code PK, FK
+        boolean passed
+        text detail
+    }
+    artifacts {
+        text job_id PK, FK
+        text kind PK, FK
+        text storage_key UK
+        bigint size_bytes
+        char64 sha256
+        timestamptz created_at
+    }
+    job_events {
+        bigint id PK
+        text job_id FK
+        text from_status FK
+        text to_status FK
+        smallint attempt
+        timestamptz at
+    }
+    job_statuses {
+        text code PK
+        text title
+        boolean is_final
+    }
+    failure_reasons {
+        text code PK
+        text message
+        text fault "capture | service"
+    }
+    quality_checks {
+        text code PK
+        text title
+        text rule
+    }
+    artifact_kinds {
+        text name PK
+        text media_type
+        boolean in_package
+        text description
+    }
+    erasure_requests {
+        bigint id PK
+        text email "personal data, masked for app_read"
+        text job_id
+        timestamptz received_at
+        timestamptz done_at
+        int captures_deleted
+    }
+
+    classDef access fill:#dbeafe,stroke:#1d4ed8,color:#0b1b3a
+    classDef build fill:#dcfce7,stroke:#15803d,color:#052e16
+    classDef reference fill:#fef3c7,stroke:#b45309,color:#3b2203
+    classDef personal fill:#fee2e2,stroke:#b91c1c,color:#450a0a
+    class owners,links,sessions access
+    class captures,jobs,job_metrics,job_warnings,job_checks,artifacts,job_events build
+    class job_statuses,failure_reasons,quality_checks,artifact_kinds reference
+    class erasure_requests personal

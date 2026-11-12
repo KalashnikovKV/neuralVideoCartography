@@ -1,12 +1,9 @@
-"""Response models of the job service; the browser client generates its types from them.
-
-Annotations stay ``Optional[...]``: pydantic evaluates them at runtime on Python 3.9.
-"""
+"""Response models of the job service; the browser client generates its types from them."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -20,20 +17,20 @@ class Metrics(BaseModel):
     collision_bytes: int
     zone_m: tuple[float, float]
     height_m: float
-    coverage: Optional[float] = None
-    frame_count: Optional[int] = None
+    coverage: float | None = None
+    frame_count: int | None = None
     warnings: list[str] = []
 
 
 class Job(BaseModel):
     id: str
-    label: Optional[str] = None
+    label: str | None = None
     status: JobStatus
-    method: Optional[str] = None
-    reason: Optional[str] = None
-    metrics: Optional[Metrics] = None
+    method: str | None = None
+    reason: str | None = None
+    metrics: Metrics | None = None
     created_at: datetime
-    finished_at: Optional[datetime] = None
+    finished_at: datetime | None = None
 
 
 class Session(BaseModel):

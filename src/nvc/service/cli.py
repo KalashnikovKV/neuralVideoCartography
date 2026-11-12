@@ -1,6 +1,7 @@
 """``nvc-service``: run the API or the worker, and the service team's commands.
 
-There is no admin panel; links, reference jobs and retention are handled here.
+There is no admin panel; migrations, links, reference jobs, retention and erasure requests
+are handled here.
 """
 
 from __future__ import annotations
@@ -8,14 +9,22 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
-from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import insert, select, text
+from sqlalchemy.exc import DBAPIError
 
 from nvc.service import access
-from nvc.service.bundle import missing_parts, zip_names
-from nvc.service.db import connect, jobs, new_job_id, now, owners
+from nvc.service.bundle import capture_info, missing_parts, zip_names
+from nvc.service.db import (
+    captures,
+    connect,
+    erasure_requests,
+    erasure_requests_masked,
+    jobs,
+    new_job_id,
+    now,
+)
 from nvc.service.settings import load_settings
 from nvc.service.storage import LocalStore
 
@@ -36,7 +45,17 @@ def main(argv: list[str] | None = None) -> int:
     reference = commands.add_parser("add-reference", help="Queue a reference capture (S1, N1, …)")
     reference.add_argument("bundle", type=Path)
     reference.add_argument("--label", required=True)
-    commands.add_parser("purge", help="Delete jobs not opened for the retention period")
+    commands.add_parser("purge", help="Delete captures not opened for the retention period")
+    commands.add_parser("migrate", help="Migrate the schema and load reference data (schema owner)")
+    commands.add_parser("schema-sql", help="Print the DDL of all migrations (db/schema.sql)")
+    commands.add_parser("data-dictionary", help="Print the data dictionary of the live database")
+    commands.add_parser("seed-demo", help="Load the demo data of db/seed/demo.sql")
+    erasure = commands.add_parser("erasure-add", help="Record an erasure request sent by e-mail")
+    erasure.add_argument("--email", required=True)
+    erasure.add_argument("--job", required=True)
+    run = commands.add_parser("erasure-run", help="Carry out an erasure request")
+    run.add_argument("request_id", type=int)
+    commands.add_parser("erasure-list", help="List erasure requests with masked e-mails")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -66,11 +85,59 @@ def main(argv: list[str] | None = None) -> int:
 
         from nvc.service.api import create_app
 
-        app = create_app(replace(settings, database_url="sqlite://"))
+        # The engine is created but never connects: no database is needed for the schema.
+        app = create_app(replace(settings, database_url="postgresql://openapi@localhost/none"))
         print(json.dumps(app.openapi(), ensure_ascii=False, indent=2))
         return 0
 
+    if args.command == "schema-sql":
+        from nvc.service.migrate import schema_sql
+
+        print(schema_sql(), end="")
+        return 0
+
+    if args.command == "migrate":
+        from nvc.service.migrate import current_revision, upgrade
+
+        upgrade(settings.database_url)
+        with connect(settings.database_url).begin() as conn:
+            print(f"schema at revision {current_revision(conn)}, reference data loaded")
+        return 0
+
     engine = connect(settings.database_url)
+    if args.command == "data-dictionary":
+        from nvc.service.migrate import data_dictionary
+
+        with engine.begin() as conn:
+            print(data_dictionary(conn), end="")
+        return 0
+
+    if args.command == "seed-demo":
+        from nvc.service.migrate import DB_DIR, run_sql_file
+
+        run_sql_file(engine, DB_DIR / "seed" / "demo.sql")
+        print("demo data loaded")
+        return 0
+
+    if args.command == "erasure-add":
+        with engine.begin() as conn:
+            request_id = conn.execute(
+                insert(erasure_requests)
+                .values(email=args.email.strip(), job_id=args.job.strip(), received_at=now())
+                .returning(erasure_requests.c.id)
+            ).scalar_one()
+        print(f"erasure request {request_id}: answer within 30 days")
+        return 0
+
+    if args.command == "erasure-list":
+        with engine.begin() as conn:
+            rows = conn.execute(
+                select(erasure_requests_masked).order_by(erasure_requests_masked.c.received_at)
+            ).all()
+        for row in rows:
+            print(f"{row.id}\t{row.state}\t{row.email}\t{row.job_id}\tdue {row.due_at:%Y-%m-%d}")
+        return 0
+
     if args.command == "worker":
         from nvc.service.worker import run_forever
 
@@ -103,20 +170,31 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"bundle lacks: {', '.join(missing)}")
         sha = hashlib.sha256(args.bundle.read_bytes()).hexdigest()
         job_id = new_job_id()
+        key = f"captures/{job_id}.zip"
         with engine.begin() as conn:
             owner_id = access.reference_owner(conn)
-            if conn.execute(
-                select(jobs.c.id).where(jobs.c.owner_id == owner_id, jobs.c.capture_sha256 == sha)
-            ).first():
+            same = captures.c.owner_id == owner_id, captures.c.sha256 == sha
+            if conn.execute(select(captures.c.id).where(*same)).first():
                 parser.error("this capture is already a reference job")
-            store.put(f"captures/{job_id}.zip", args.bundle)
+            store.put(key, args.bundle)
             moment = now()
+            capture_id = conn.execute(
+                insert(captures)
+                .values(
+                    owner_id=owner_id,
+                    sha256=sha,
+                    label=args.label,
+                    size_bytes=args.bundle.stat().st_size,
+                    storage_key=key,
+                    uploaded_at=moment,
+                    **capture_info(args.bundle),
+                )
+                .returning(captures.c.id)
+            ).scalar_one()
             conn.execute(
                 insert(jobs).values(
                     id=job_id,
-                    owner_id=owner_id,
-                    capture_sha256=sha,
-                    label=args.label,
+                    capture_id=capture_id,
                     status="queued",
                     created_at=moment,
                     last_opened_at=moment,
@@ -125,20 +203,23 @@ def main(argv: list[str] | None = None) -> int:
         print(job_id)
         return 0
 
-    if args.command == "purge":
-        cutoff = now() - timedelta(days=settings.retention_days)
-        with engine.begin() as conn:
-            reference = select(owners.c.id).where(owners.c.kind == "reference")
-            old = conn.execute(
-                select(jobs.c.id).where(
-                    jobs.c.last_opened_at < cutoff, jobs.c.owner_id.not_in(reference)
-                )
-            ).all()
-            for row in old:
-                store.delete_prefix(f"captures/{row.id}.zip")
-                store.delete_prefix(f"packages/{row.id}")
-            conn.execute(delete(jobs).where(jobs.c.id.in_([row.id for row in old])))
-        print(f"deleted {len(old)} jobs")
+    if args.command in ("purge", "erasure-run"):
+        # The database decides what to delete and returns the object-store keys; the files
+        # go after the commit, so a failed delete leaves files, never rows without files.
+        try:
+            with engine.begin() as conn:
+                if args.command == "purge":
+                    query = text("SELECT * FROM purge_expired(:days)")
+                    rows = conn.execute(query, {"days": settings.retention_days}).all()
+                else:
+                    query = text("SELECT * FROM erase_job_data(:request)")
+                    rows = conn.execute(query, {"request": args.request_id}).all()
+        except DBAPIError as exc:
+            parser.error(str(exc.orig).splitlines()[0])
+        for row in rows:
+            store.delete_prefix(row.file_key)
+        removed = len({row.removed_capture for row in rows})
+        print(f"deleted {removed} captures and {len(rows)} files")
         return 0
 
     return 1

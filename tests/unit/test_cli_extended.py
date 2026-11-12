@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -12,7 +12,7 @@ from nvc.reconstruct.pipeline import ReconstructionError
 
 
 def test_default_run_dir_is_dated_under_projects() -> None:
-    moment = datetime(2026, 10, 18, 14, 58, 2, tzinfo=timezone.utc)
+    moment = datetime(2026, 10, 18, 14, 58, 2, tzinfo=UTC)
     path = default_run_dir(moment)
 
     assert path.parent.name == "nvc-results"

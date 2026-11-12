@@ -30,7 +30,8 @@ def load_settings() -> Settings:
     web_dir = os.environ.get("NVC_WEB_DIR")
     public_url = os.environ.get("NVC_PUBLIC_URL", "http://localhost:5173").rstrip("/")
     return Settings(
-        database_url=os.environ.get("NVC_DATABASE_URL", f"sqlite:///{var / 'nvc-service.db'}"),
+        # PostgreSQL only (roles, triggers and views); compose sets it, see .env.example.
+        database_url=os.environ.get("NVC_DATABASE_URL", ""),
         storage_dir=Path(os.environ.get("NVC_STORAGE_DIR", str(var / "storage"))),
         public_url=public_url,
         web_dir=Path(web_dir) if web_dir else None,

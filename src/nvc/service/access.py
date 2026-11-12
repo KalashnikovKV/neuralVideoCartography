@@ -13,7 +13,6 @@ from nvc.service.db import (
     LINK_TEST,
     OWNER_DEVICE,
     OWNER_REFERENCE,
-    aware,
     links,
     new_token,
     now,
@@ -102,7 +101,7 @@ def open_link(conn: Connection, token: str, kind: str, session_ttl_sec: int) -> 
     if row is None:
         return None
     if kind == LINK_ONCE:
-        if row.used_at is not None or aware(row.expires_at) <= moment:
+        if row.used_at is not None or row.expires_at <= moment:
             return None
         spent = conn.execute(
             update(links)
@@ -115,8 +114,8 @@ def open_link(conn: Connection, token: str, kind: str, session_ttl_sec: int) -> 
     conn.execute(
         insert(sessions).values(
             token_hash=token_hash(session),
-            owner_id=row.owner_id,
             link_hash=hashed,
+            created_at=moment,
             expires_at=moment + timedelta(seconds=session_ttl_sec),
         )
     )
@@ -124,10 +123,14 @@ def open_link(conn: Connection, token: str, kind: str, session_ttl_sec: int) -> 
 
 
 def session_owner(conn: Connection, session: str) -> tuple[str, str] | None:
-    """(owner id, owner kind) for a live session."""
+    """(owner id, owner kind) for a live session; the owner is the owner of its link."""
     row = conn.execute(
         select(owners.c.id, owners.c.kind)
-        .select_from(sessions.join(owners, sessions.c.owner_id == owners.c.id))
+        .select_from(
+            sessions.join(links, sessions.c.link_hash == links.c.token_hash).join(
+                owners, links.c.owner_id == owners.c.id
+            )
+        )
         .where(and_(sessions.c.token_hash == token_hash(session), sessions.c.expires_at > now()))
     ).first()
     return (row.id, row.kind) if row else None

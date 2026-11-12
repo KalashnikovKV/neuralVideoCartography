@@ -6,11 +6,13 @@ produces. The browser runs the same composition check before upload.
 
 from __future__ import annotations
 
+import json
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 MAX_ENTRIES = 5_000
+MAX_METADATA_BYTES = 1024 * 1024
 MAX_UNPACKED_BYTES = 2 * 1024**3
 
 PARTS = {
@@ -89,3 +91,42 @@ def extract(path: Path, destination: Path) -> BundleFiles:
     if not videos:
         raise FileNotFoundError("bundle has no video")
     return BundleFiles(video=videos[0], poses=base / "poses.json", metadata=base / "metadata.json")
+
+
+def _positive(value: object, limit: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if 0 < value < limit else None
+
+
+def capture_info(path: Path) -> dict[str, float | int | None]:
+    """What the database keeps about a bundle: video length and size, number of depth files.
+
+    Read from ``metadata.json`` inside the zip; a value the bundle does not state is None.
+    """
+    with zipfile.ZipFile(path) as archive:
+        names = [info.filename for info in _checked_entries(archive) if not info.is_dir()]
+        base = _base(names)
+        try:
+            entry = archive.getinfo(f"{base}metadata.json")
+            # A few KB from the phone; a huge file is not read into memory.
+            raw = archive.read(entry) if entry.file_size <= MAX_METADATA_BYTES else b"{}"
+            metadata = json.loads(raw)
+        except (KeyError, ValueError):
+            metadata = {}
+    if not isinstance(metadata, dict):
+        metadata = {}
+    depth = [
+        name
+        for name in names
+        if name.startswith(f"{base}depth/") and name != f"{base}depth/index.json"
+    ]
+    duration = _positive(metadata.get("duration_sec"), 9_999)  # numeric(6, 2) in captures
+    width = _positive(metadata.get("video_width"), 100_000)
+    height = _positive(metadata.get("video_height"), 100_000)
+    return {
+        "duration_sec": round(duration, 2) if duration else None,
+        "video_width": int(width) if width else None,
+        "video_height": int(height) if height else None,
+        "depth_frames": len(depth),
+    }

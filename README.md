@@ -23,11 +23,12 @@ links (`POST /api/links`, single use, 10 min); the reusable test link shows only
 OpenAPI: `/api/docs`.
 
 ```bash
-docker compose up --build                         # Postgres + API + worker + web client (../nvc-walk) → http://localhost:8000
+cp .env.example .env                              # once: four database passwords (git ignores .env)
+docker compose up --build                         # Postgres → migrations → API + worker + web client (../nvc-walk) → http://localhost:8000
 docker compose exec api nvc-service login-link    # one-time browser link for a new device
 docker compose exec api nvc-service test-link     # issue / replace the test link
 docker compose exec api nvc-service add-reference /data/S1.zip --label S1
-docker compose exec api nvc-service purge         # delete jobs not opened for 90 days
+docker compose exec api nvc-service purge         # delete captures not opened for 90 days
 ```
 
 API and worker share one image (`Dockerfile`) and run as separate containers; the browser client
@@ -36,12 +37,48 @@ Each finished job also has `frame.jpg` and `frame.json`: the capture photo and i
 coordinates (`capture_to_map_offset_m` in the manifest), so the client can draw the map from the
 same spot.
 
-Without Docker (SQLite + `var/storage`): `pip install -e ".[full,service,dev]"`, then
-`nvc-service api` and `nvc-service worker` in two terminals and `npm run dev` in `../nvc-walk`
-(Vite proxies `/api`, `/auth`, `/t/` to port 8000; open the link at http://localhost:5173).
+The service runs on PostgreSQL only (roles, triggers and views), so it runs in Docker.
+For client work, `npm run dev` in `../nvc-walk` proxies `/api`, `/auth`, `/t/` to port 8000.
 
-Storage is `LocalStore` on a volume; Supabase Storage and Postgres replace it later via
-`NVC_DATABASE_URL` and a store with the same methods.
+Storage is `LocalStore` on a volume; Supabase Storage replaces it later with a store of the
+same methods, and a hosted PostgreSQL takes the same migrations via `NVC_DATABASE_URL`.
+
+## UX design
+
+The UX specification of the capture app and the web client — research and personas, scenarios,
+navigation, style and components, screens with errors and validation, clickable prototype,
+accessibility checklist — is one PDF: **[docs/ux/NVC-Maps-UX-Specification.pdf](docs/ux/NVC-Maps-UX-Specification.pdf)**
+(sources and build: [docs/ux/](docs/ux/README.md)).
+
+## Database
+
+PostgreSQL 17: captures, build jobs and their results, browser links and sessions, erasure
+requests. Full description — schema, data dictionary, 3NF, roles, indexes, views, triggers,
+masking, versioning, test data: **[docs/database.md](docs/database.md)**.
+
+| What | Where |
+|------|-------|
+| Migrations (Alembic, plain SQL) | `db/migrations/versions/` |
+| DDL script | `db/schema.sql` (generated: `nvc-service schema-sql`) |
+| Roles | `db/init/01-roles.sh`: `nvc_admin` owns the schema, the services connect as `nvc_app` (`app_write`), `nvc_support` reads views only (`app_read`); no superuser at run time |
+| Reference data / demo data | `db/seed/reference.sql` / `db/seed/demo.sql` |
+| Logical schema | `docs/database-schema.png` |
+
+```bash
+docker compose exec api nvc-service migrate       # also runs on every `up` (migrate container)
+docker compose stop worker && docker compose exec api nvc-service seed-demo && docker compose start worker
+docker compose exec api nvc-service erasure-list  # erasure requests, e-mails masked
+docker compose exec db psql -U nvc_support -d nvc # read-only session (app_read)
+alembic -c db/alembic.ini revision -m "change"    # new migration from the template
+```
+
+A database volume from before the roles existed is not migrated: `docker compose down -v` once.
+Tests of the service and the schema need a disposable Postgres:
+
+```bash
+docker compose --profile test up -d db-test
+NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres pytest
+```
 
 ## Install
 

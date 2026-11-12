@@ -5,7 +5,6 @@ import json
 import zipfile
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -37,9 +36,9 @@ def bundle_bytes(*, depth: bool = True, folder: str = "", salt: str = "") -> byt
 
 
 @pytest.fixture()
-def settings(tmp_path: Path) -> Settings:
+def settings(tmp_path: Path, database_url: str) -> Settings:
     return Settings(
-        database_url=f"sqlite:///{tmp_path / 'db.sqlite'}",
+        database_url=database_url,
         storage_dir=tmp_path / "storage",
         public_url="http://test",
         web_dir=None,
@@ -85,6 +84,33 @@ def test_missing_parts_reads_root_or_one_folder() -> None:
     assert missing_parts(names(bundle_bytes())) == []
     assert missing_parts(names(bundle_bytes(folder="capture/"))) == []
     assert missing_parts(names(bundle_bytes(depth=False))) == ["глубина LiDAR"]
+
+
+def test_capture_info_keeps_only_values_the_table_accepts(tmp_path: Path) -> None:
+    def info(metadata: object, depth_files: int = 2) -> dict:
+        path = tmp_path / "capture.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("capture/metadata.json", json.dumps(metadata))
+            archive.writestr("capture/depth/index.json", "{}")
+            for index in range(depth_files):
+                archive.writestr(f"capture/depth/{index:06d}.depth", b"x")
+        return bundle.capture_info(path)
+
+    good = {"duration_sec": 18.456, "video_width": 1920, "video_height": 1440}
+    assert info(good) == {
+        "duration_sec": 18.46,
+        "video_width": 1920,
+        "video_height": 1440,
+        "depth_frames": 2,
+    }
+    odd = {"duration_sec": 9999.999, "video_width": True, "video_height": "1440"}
+    assert info(odd, 0) == {
+        "duration_sec": None,
+        "video_width": None,
+        "video_height": None,
+        "depth_frames": 0,
+    }
+    assert info(["not", "an", "object"])["duration_sec"] is None
 
 
 def test_health_answers_without_session(client: TestClient) -> None:
@@ -142,7 +168,10 @@ def test_expired_link_does_not_sign_in(client: TestClient, settings: Settings) -
     token = link_token(client, device(client))
     engine = connect(settings.database_url)
     with engine.begin() as conn:
-        conn.execute(update(links).values(expires_at=now() - timedelta(seconds=1)))
+        issued = now() - timedelta(minutes=11)
+        conn.execute(
+            update(links).values(created_at=issued, expires_at=issued + timedelta(minutes=10))
+        )
     assert redeem(client, token).status_code == 410
 
 
@@ -267,10 +296,10 @@ def test_worker_success_serves_package(
         return worker.BuildOutcome()
 
     import nvc.quality
+    from nvc.quality import CriterionResult, QualityReport
 
-    monkeypatch.setattr(
-        nvc.quality, "evaluate_package", lambda _: SimpleNamespace(ok=True, failures=lambda: [])
-    )
+    checked = QualityReport(results=(CriterionResult("Q2", True, True, "12 triangles"),))
+    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: checked)
     assert run_queued(settings, builder) == "success"
     assert worker.claim(connect(settings.database_url)) is None
 
@@ -306,7 +335,8 @@ def test_worker_timeout_fails_with_reason(client: TestClient, settings: Settings
     job_id = upload(client, bundle_bytes(), phone).json()["id"]
     assert run_queued(settings, lambda *_: worker.BuildOutcome("timeout", "killed")) == "fail"
     browser(client, phone)
-    assert client.get(f"/api/jobs/{job_id}").json()["reason"] == worker.TIMEOUT_REASON
+    reason = client.get(f"/api/jobs/{job_id}").json()["reason"]
+    assert reason.startswith("Сборка не уложилась в отведённое время")
 
 
 def test_stale_job_is_retried_once_then_failed(client: TestClient, settings: Settings) -> None:

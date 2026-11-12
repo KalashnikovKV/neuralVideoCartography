@@ -2,7 +2,7 @@
 # One image for the API and the build worker; they run as separate containers.
 # The browser client is deployed apart, from its own image in the nvc-walk repo.
 
-FROM python:3.9-slim-bookworm
+FROM python:3.12-slim-bookworm
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libgomp1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -17,9 +17,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     && rm -rf src build
 COPY src ./src
 RUN pip install --no-cache-dir --no-deps .
+# Migrations and seed scripts for `nvc-service migrate` and `seed-demo`.
+COPY db ./db
 RUN useradd --create-home nvc && mkdir /data && chown nvc /data
 USER nvc
 ENV NVC_STORAGE_DIR=/data \
+    NVC_DB_DIR=/app/db \
     PYTHONUNBUFFERED=1
 EXPOSE 8000
 CMD ["nvc-service", "api", "--host", "0.0.0.0", "--port", "8000"]

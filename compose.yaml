@@ -1,14 +1,17 @@
-# Local stack: Postgres, the API, the build worker and the browser client — each its own
-# container, as they are deployed. The client (nginx, image from ../nvc-walk) is the only
-# public port and forwards /api and /t/ to the API.
+# Local stack: Postgres, the migrations, the API, the build worker and the browser client —
+# each its own container, as they are deployed. The client (nginx, image from ../nvc-walk)
+# is the only public port and forwards /api and /t/ to the API.
+#   cp .env.example .env             # fill in the passwords once
 #   docker compose up --build        → http://localhost:8000
 #   docker compose exec api nvc-service login-link
-# Secrets come from the environment (.env next to this file), never from the image.
+# Secrets come from .env, never from the image or this file. Database roles (docs/database.md):
+# the superuser only creates them on the first start of an empty volume; the migrate container
+# runs as the schema owner nvc_admin; the API and the worker connect as nvc_app (app_write).
 # API and worker run as linux/amd64, like the servers: Open3D 0.18 for Linux arm64 crashes
 # in TSDF fusion, so on Apple silicon Docker runs them through Rosetta.
 
 x-service-env: &service-env
-  NVC_DATABASE_URL: postgresql://nvc:${POSTGRES_PASSWORD:-nvc-local}@db:5432/nvc
+  NVC_DATABASE_URL: postgresql://nvc_app:${NVC_APP_PASSWORD:?set NVC_APP_PASSWORD in .env}@db:5432/nvc
   NVC_PUBLIC_URL: ${NVC_PUBLIC_URL:-http://localhost:8000}
   # The API sits behind the client's nginx: trust its X-Forwarded-For for rate limits.
   NVC_FORWARDED_ALLOW_IPS: "*"
@@ -18,14 +21,31 @@ services:
     image: postgres:17
     environment:
       POSTGRES_DB: nvc
-      POSTGRES_USER: nvc
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nvc-local}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      NVC_ADMIN_PASSWORD: ${NVC_ADMIN_PASSWORD:?set NVC_ADMIN_PASSWORD in .env}
+      NVC_APP_PASSWORD: ${NVC_APP_PASSWORD:?set NVC_APP_PASSWORD in .env}
+      NVC_SUPPORT_PASSWORD: ${NVC_SUPPORT_PASSWORD:?set NVC_SUPPORT_PASSWORD in .env}
     volumes:
       - db:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nvc -d nvc"]
+      # Over TCP: during the first-start init the server listens only on its socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d nvc"]
       interval: 2s
       retries: 30
+
+  migrate:
+    platform: linux/amd64
+    build: .
+    image: nvc-service:local
+    command: ["nvc-service", "migrate"]
+    environment:
+      NVC_DATABASE_URL: postgresql://nvc_admin:${NVC_ADMIN_PASSWORD:?set NVC_ADMIN_PASSWORD in .env}@db:5432/nvc
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
 
   api:
     platform: linux/amd64
@@ -35,8 +55,8 @@ services:
     volumes:
       - storage:/data
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
       interval: 3s
@@ -64,6 +84,19 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+  # Disposable Postgres for the tests, no password, data in memory, only on localhost:
+  #   docker compose --profile test up -d db-test
+  #   NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres pytest
+  db-test:
+    profiles: ["test"]
+    image: postgres:17
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    tmpfs:
+      - /var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:55432:5432"
 
 volumes:
   db:

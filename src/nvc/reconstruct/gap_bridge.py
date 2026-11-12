@@ -14,7 +14,7 @@ from typing import cast
 import numpy as np
 import trimesh
 from scipy import ndimage
-from scipy.spatial import cKDTree
+from scipy.spatial import KDTree
 
 from nvc.reconstruct.visuals import set_vertex_colors, vertex_colors
 
@@ -188,7 +188,7 @@ def bridge_mesh_gaps(
     if not bridges:
         return mesh
 
-    return trimesh.util.concatenate([mesh, *bridges])
+    return cast(trimesh.Trimesh, trimesh.util.concatenate([mesh, *bridges]))
 
 
 @dataclass(frozen=True)
@@ -225,8 +225,9 @@ def _component_surface_gap(
     if len(upper_coords) == 0 or len(lower_coords) == 0:
         return None, None, None
 
-    tree = cKDTree(lower_coords)
-    distances, indices = tree.query(upper_coords, k=1)
+    tree = KDTree(lower_coords)
+    distances, found = tree.query(upper_coords, k=1)
+    indices = np.asarray(found)
     nearest = int(np.argmin(distances))
     gap = float(distances[nearest])
     return gap, upper_coords[nearest], lower_coords[int(indices[nearest])]
@@ -236,8 +237,9 @@ def _mesh_surface_gap(
     upper_vertices: np.ndarray,
     lower_vertices: np.ndarray,
 ) -> tuple[float, np.ndarray, np.ndarray]:
-    tree = cKDTree(lower_vertices)
-    distances, indices = tree.query(upper_vertices, k=1)
+    tree = KDTree(lower_vertices)
+    distances, found = tree.query(upper_vertices, k=1)
+    indices = np.asarray(found)
     nearest = int(np.argmin(distances))
     return (
         float(distances[nearest]),

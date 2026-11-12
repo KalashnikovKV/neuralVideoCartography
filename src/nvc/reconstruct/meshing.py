@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import trimesh
@@ -852,7 +852,7 @@ def _keep_largest_component(
 
     if len(kept) == 1:
         return kept[0]
-    return trimesh.util.concatenate(kept)
+    return cast(trimesh.Trimesh, trimesh.util.concatenate(kept))
 
 
 def _open3d_available() -> bool:
@@ -877,9 +877,9 @@ def _nearest_vertex_colors(
     source_colors: np.ndarray,
     vertices: np.ndarray,
 ) -> np.ndarray:
-    from scipy.spatial import cKDTree
+    from scipy.spatial import KDTree
 
-    tree = cKDTree(source_points)
+    tree = KDTree(source_points)
     _, nearest = tree.query(vertices, k=1)
     rgb = (np.clip(source_colors[nearest], 0.0, 1.0) * 255).astype(np.uint8)
     rgba = np.column_stack([rgb, np.full(len(rgb), 255, dtype=np.uint8)])

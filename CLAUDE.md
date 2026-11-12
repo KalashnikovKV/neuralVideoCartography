@@ -7,14 +7,15 @@ Requirements source of truth: `../diplom-docs-2026-09-27/explain/` (TZ wins on c
 ## Commands
 
 ```bash
-source .venv/bin/activate          # Python 3.9 venv; install: pip install -e ".[full,dev]"
+source .venv/bin/activate          # Python 3.12 venv (Homebrew python@3.12); install: pip install -e ".[full,service,worker,dev]"
 pytest                             # tests/unit, pythonpath=src
 pytest tests/unit/test_fusion.py   # single file
 ruff check src tests && ruff format src tests
 nvc build <video.mp4> --poses poses.json --metadata metadata.json
 nvc validate nvc-results/<run>
-nvc-service api | worker          # job service, SQLite + var/ without env
-docker compose up --build          # Postgres + API + worker + web client from ../nvc-walk (own image)
+docker compose up --build          # Postgres + migrate + API + worker + web client from ../nvc-walk (needs .env)
+docker compose --profile test up -d db-test   # then NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres pytest
+nvc-service schema-sql > db/schema.sql        # after changing a migration
 ```
 
 ## Layout
@@ -22,16 +23,20 @@ docker compose up --build          # Postgres + API + worker + web client from .
 - `src/nvc/pipeline.py`, `cli.py`, `quality.py` — entry points and quality budgets
 - `src/nvc/ingest/` video, frames, metadata, depth bundle · `reconstruct/` poses, depth, fusion, TSDF, zone crop, meshing
 - `src/nvc/simplify/` visual + collision budgets · `export/` package writer · `types/` pydantic config/report/artifact
-- `src/nvc/service/` — FastAPI job service, build worker, `nvc-service` CLI (links, references, purge)
+- `src/nvc/service/` — FastAPI job service, build worker, `nvc-service` CLI (migrate, links, references, purge, erasure)
+- `db/` — Alembic migrations (plain SQL in `UPGRADE`/`DOWNGRADE`), roles init, reference and demo seeds; `docs/database.md` describes the schema
 - `schemas/*.json` — poses / metadata / manifest / report contracts
 - `docs/` — architecture and implementation notes
 
 ## Rules
 
-- Target Python 3.9 (no `match`, no `X | Y` types at runtime), line length 100.
+- Target Python 3.12 (same as the Docker image and CI), line length 100.
 - Missing/invalid poses or failed reconstruction → `fail`. Never fabricate a trajectory or placeholder geometry.
 - Geometry stays in sensor meters, Y-up, centered; `geometry_scale` 1.0. Map zone is fixed 0.8 m.
 - Budgets: `map.glb` ≤ 50k triangles / 25 MB; collision ≤ 25% of visual faces, ≥ 100 faces, ≤ 8 MB.
 - Heavy deps (open3d, torch) are optional — guard imports via `nvc.platform`.
-- Service routes keep `Optional[...]` in signatures: FastAPI evaluates them at runtime on 3.9.
+- Dependencies: run `pip-audit` before raising or adding pins; floors in `pyproject.toml` close published advisories.
+- Service DB is PostgreSQL only. Schema changes go through a new migration, then regenerate `db/schema.sql`
+  and the dictionary in `docs/database.md` (`nvc-service data-dictionary`), add grants and the
+  `PRIVILEGES` entry in `tests/unit/test_database.py`. Rejection texts live in `db/seed/reference.sql`.
 - Don't read `nvc-results/`, `.venv/` or `*.glb` unless asked.

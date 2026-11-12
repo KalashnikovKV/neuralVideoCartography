@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import numpy as np
@@ -64,23 +64,23 @@ class FloorPlaneMetadata(BaseModel):
     """Dominant horizontal plane detected on device."""
 
     y: float
-    normal: Optional[list[float]] = None
-    center: Optional[list[float]] = None
-    extent: Optional[list[float]] = None
-    classification: Optional[str] = None
-    source: Optional[str] = None
-    anchor_id: Optional[str] = None
+    normal: list[float] | None = None
+    center: list[float] | None = None
+    extent: list[float] | None = None
+    classification: str | None = None
+    source: str | None = None
+    anchor_id: str | None = None
 
 
 class DepthMetadata(BaseModel):
     """Availability and layout of device-captured metric depth."""
 
     available: bool = False
-    source: Optional[str] = None
-    width: Optional[int] = Field(default=None, gt=0)
-    height: Optional[int] = Field(default=None, gt=0)
-    frame_count: Optional[int] = Field(default=None, ge=0)
-    index: Optional[str] = None
+    source: str | None = None
+    width: int | None = Field(default=None, gt=0)
+    height: int | None = Field(default=None, gt=0)
+    frame_count: int | None = Field(default=None, ge=0)
+    index: str | None = None
 
 
 class ZoneAnchorMetadata(BaseModel):
@@ -88,24 +88,24 @@ class ZoneAnchorMetadata(BaseModel):
 
     size_m: float = Field(default=DEFAULT_ZONE_SIZE_M, gt=0.0)
     center: list[float]
-    transform: Optional[list[list[float]]] = None
-    source: Optional[str] = None
-    locked_at_recording_start: Optional[bool] = None
+    transform: list[list[float]] | None = None
+    source: str | None = None
+    locked_at_recording_start: bool | None = None
 
 
 class CaptureMetadata(BaseModel):
     """Optional fields written by nvc-capture alongside video and poses."""
 
-    capture_mode: Optional[str] = None
-    duration_sec: Optional[float] = Field(default=None, gt=0.0)
-    horizontal_fov_deg: Optional[float] = Field(default=None, gt=10.0, lt=120.0)
-    video_width: Optional[int] = Field(default=None, ge=320)
-    video_height: Optional[int] = Field(default=None, ge=240)
-    camera_intrinsics: Optional[CameraIntrinsicsMetadata] = None
-    floor_plane: Optional[FloorPlaneMetadata] = None
-    depth: Optional[DepthMetadata] = None
-    zone_anchor: Optional[ZoneAnchorMetadata] = None
-    safety_square: Optional[bool] = None
+    capture_mode: str | None = None
+    duration_sec: float | None = Field(default=None, gt=0.0)
+    horizontal_fov_deg: float | None = Field(default=None, gt=10.0, lt=120.0)
+    video_width: int | None = Field(default=None, ge=320)
+    video_height: int | None = Field(default=None, ge=240)
+    camera_intrinsics: CameraIntrinsicsMetadata | None = None
+    floor_plane: FloorPlaneMetadata | None = None
+    depth: DepthMetadata | None = None
+    zone_anchor: ZoneAnchorMetadata | None = None
+    safety_square: bool | None = None
 
     model_config = {"extra": "ignore"}
 
@@ -115,7 +115,7 @@ def metadata_schema_path() -> Path:
     return Path(__file__).resolve().parent.parent / "schemas" / "metadata.schema.json"
 
 
-def load_capture_metadata(path: Path | str | None) -> Optional[CaptureMetadata]:
+def load_capture_metadata(path: Path | str | None) -> CaptureMetadata | None:
     if path is None:
         return None
 
@@ -132,8 +132,8 @@ def load_capture_metadata(path: Path | str | None) -> Optional[CaptureMetadata]:
 
 def resolve_depth_index_path(
     metadata_path: Path | str | None,
-    metadata: Optional[CaptureMetadata],
-) -> Optional[Path]:
+    metadata: CaptureMetadata | None,
+) -> Path | None:
     """Locate depth/index.json relative to metadata.json."""
     if metadata_path is None or metadata is None:
         return None
@@ -145,7 +145,7 @@ def resolve_depth_index_path(
     return candidate if candidate.is_file() else None
 
 
-def estimate_pose_horizontal_span_m(poses_path: Path | str | None) -> Optional[float]:
+def estimate_pose_horizontal_span_m(poses_path: Path | str | None) -> float | None:
     """Largest horizontal camera travel extent from poses.json (X/Z, Y-up)."""
     if poses_path is None:
         return None
@@ -161,7 +161,7 @@ def estimate_pose_horizontal_span_m(poses_path: Path | str | None) -> Optional[f
     return max(span_x, span_z)
 
 
-def metadata_is_map_zone(metadata: Optional[CaptureMetadata]) -> bool:
+def metadata_is_map_zone(metadata: CaptureMetadata | None) -> bool:
     if metadata is None:
         return False
     if metadata.capture_mode == CAPTURE_MODE_MAP_ZONE:
@@ -170,8 +170,8 @@ def metadata_is_map_zone(metadata: Optional[CaptureMetadata]) -> bool:
 
 
 def is_small_zone_capture(
-    metadata: Optional[CaptureMetadata],
-    pose_span_m: Optional[float],
+    metadata: CaptureMetadata | None,
+    pose_span_m: float | None,
 ) -> bool:
     if metadata_is_map_zone(metadata):
         return True
@@ -179,9 +179,9 @@ def is_small_zone_capture(
 
 
 def resolve_zone_size_m(
-    metadata: Optional[CaptureMetadata],
+    metadata: CaptureMetadata | None,
     *,
-    pose_span_m: Optional[float] = None,
+    pose_span_m: float | None = None,
 ) -> float:
     """The map square is always 80×80 cm."""
     del metadata, pose_span_m
@@ -191,8 +191,8 @@ def resolve_zone_size_m(
 def _apply_zone_size(
     updates: dict[str, Any],
     config: PipelineConfig,
-    metadata: Optional[CaptureMetadata],
-    pose_span_m: Optional[float],
+    metadata: CaptureMetadata | None,
+    pose_span_m: float | None,
     notes: list[str],
 ) -> None:
     if config.zone_size_m is not None or "zone_size_m" in updates:
@@ -206,7 +206,7 @@ def _apply_zone_size(
 def tune_config_for_capture(
     config: PipelineConfig,
     *,
-    metadata: Optional[CaptureMetadata] = None,
+    metadata: CaptureMetadata | None = None,
     poses_path: Path | str | None = None,
 ) -> tuple[PipelineConfig, list[str]]:
     """Apply capture-aware defaults without overriding explicit config values."""

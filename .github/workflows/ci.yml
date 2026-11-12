@@ -6,12 +6,12 @@ on:
   pull_request:
     branches: [main]
 
-# Python 3.9 in the same base image as the Dockerfile; hosted runners no longer ship 3.9.
+# Python 3.12 in the same base image as the Dockerfile.
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
-    container: python:3.9-slim-bookworm
+    container: python:3.12-slim-bookworm
     steps:
       - uses: actions/checkout@v4
       - name: Install ruff
@@ -25,7 +25,19 @@ jobs:
     name: Test
     needs: lint
     runs-on: ubuntu-latest
-    container: python:3.9-slim-bookworm
+    container: python:3.12-slim-bookworm
+    # The job service tests need PostgreSQL: roles, triggers and views exist only there.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-retries 30
+    env:
+      NVC_TEST_DATABASE_URL: postgresql://postgres@postgres:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - name: Install system libraries for OpenCV and Open3D
