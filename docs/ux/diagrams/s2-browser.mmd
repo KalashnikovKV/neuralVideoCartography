@@ -1,0 +1,28 @@
+flowchart TD
+    start([Anya taps 'Открыть в браузере' on the phone]) --> link[Phone gets a one-time link<br/>browser opens B1]
+    link --> b1[B1 · 'Войти в NVC Maps'<br/>warning: enter only from your own phone]
+    b1 -- 'Войти' --> valid{Link unused and under 10 min?}
+    valid -- no --> b0[B0 · 'Ссылка уже открыта или истекла'<br/>get a new link on the phone]
+    b0 --> start
+    valid -- yes --> b2[B2 · 'Мои задания'<br/>status filter]
+    b2 --> state{Job status}
+    state -- queued / running --> wait[B4 · 'Статус: собирается.<br/>Страница обновится сама.']
+    wait --> state
+    state -- fail --> reason[B4 · 'Отказ: reason'<br/>no map, no download]
+    reason -- capture fault --> recap([Recapture on the phone · scenario 1])
+    reason -- service fault --> again([Send the same capture again])
+    state -- success --> b4[B4 · report: metrics against budgets]
+    b4 -- 'Открыть карту' --> b5[B5 · walk check<br/>WASD or arrows]
+    b5 --> walk{Walk check}
+    walk -- falls through --> fell[B5 · 'Персонаж провалился сквозь опору'<br/>the map fails the check]
+    walk -- map did not load --> nomap[B5 · 'Карта не загрузилась.']
+    walk -- stood 5 s and crossed --> ok[B5 · 'Проверка пройдена']
+    ok -- 'Назад к отчёту' --> dl["B4 · 'Скачать пакет (5 файлов)'"]
+    dl --> done([Package in Godot · guide 'Как открыть в Godot'])
+
+    classDef screen fill:#e6f7f4,stroke:#0f766e,color:#042f2e
+    classDef error fill:#fef2f2,stroke:#991b1b,color:#450a0a
+    classDef decision fill:#fff7ed,stroke:#c2410c,color:#431407
+    class b1,b2,b4,b5,ok,dl,done,link,wait screen
+    class b0,reason,fell,nomap error
+    class valid,state,walk decision

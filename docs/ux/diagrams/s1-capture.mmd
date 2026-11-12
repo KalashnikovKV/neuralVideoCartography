@@ -1,0 +1,27 @@
+flowchart TD
+    start([Max opens the app]) --> perm{Camera allowed?}
+    perm -- no --> m1p[M1 · 'Нужен доступ к камере'<br/>button 'Разрешить камеру']
+    m1p --> perm
+    perm -- yes --> zone[M1 · Zone step<br/>aim at a 0.8 × 0.8 m patch of floor]
+    zone --> track{AR tracking ready?}
+    track -- 'Замедлитесь' / 'Нужна текстура' --> hint[M1 · hint banner<br/>slow down or aim at texture]
+    hint --> track
+    track -- yes --> rec[M1 · tap 'Запись'<br/>walk around the zone 10–30 s]
+    rec --> live{Checklist during recording}
+    live -- too far / too wide / standing still --> warn[M1 · warning hint<br/>recording continues]
+    warn --> live
+    live -- 30 s reached or 'Стоп' --> check[Capture check on the phone]
+    check -- passed --> m2[M2 · 'Карта готова']
+    check -- failed --> m3[M3 · 'Лучше переснять'<br/>reason in one phrase]
+    m3 -- 'Переснять' --> zone
+    m2 -- 'Отправить бандл' --> send{Upload finished?}
+    send -- network dropped --> resend[M4 · 'Отправить' again<br/>server returns the same job]
+    resend --> send
+    send -- yes --> done([Job queued · 'Открыть в браузере'])
+
+    classDef screen fill:#e6f7f4,stroke:#0f766e,color:#042f2e
+    classDef error fill:#fef2f2,stroke:#991b1b,color:#450a0a
+    classDef decision fill:#fff7ed,stroke:#c2410c,color:#431407
+    class zone,rec,m2,done screen
+    class m1p,hint,warn,m3,resend error
+    class perm,track,live,send decision
