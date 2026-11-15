@@ -18,6 +18,47 @@ Everything here is created by migrations and scripts in [`db/`](../db):
 | Logical schema | [`docs/database-schema.png`](database-schema.png) (source [`database-schema.mmd`](database-schema.mmd)) |
 | Tests of the schema | [`tests/unit/test_database.py`](../tests/unit/test_database.py) |
 
+## Decision record
+
+| Attribute | Value |
+|-----------|-------|
+| Criterion | Database — transactional (OLTP) |
+| Status | Accepted, 2026-11-11 |
+| DBMS | PostgreSQL 17 |
+| Access from code | SQLAlchemy 2.0 (Core: table definitions and typed queries), driver psycopg 3 |
+| Schema versions | Alembic 1.14, migrations with plain SQL in Git |
+| Runs in | Docker Compose locally and in tests; any managed PostgreSQL in production |
+
+**Context.** The product turns a capture into a map through a queue of builds. Several
+writers touch the same records: the API creates captures and jobs, workers take jobs from the
+queue and record what they produced, the service team runs retention and erasure. A job must
+never be built twice, never be handed out without its files, and never change its status out
+of order; a user may only see their own jobs; personal data must be minimal and deletable on
+request (GDPR Art. 17). These are transactional rules on linked records.
+
+**Decision.** A normalised PostgreSQL schema (3NF) in which the rules live in the database
+itself: keys, `CHECK` constraints, partial unique indexes, status triggers, a status view and
+retention/erasure functions. Separate roles for the schema owner, the application and read-only
+support; no superuser at run time. The schema is created only by migrations.
+
+**Alternatives considered.**
+
+| Alternative | Pros | Cons | Why not chosen |
+|-------------|------|------|----------------|
+| SQLite (the service used it before) | No server, one file | No roles, no `SKIP LOCKED` for several workers, weak typing | Cannot hold the access and concurrency rules |
+| MongoDB | Flexible documents for the build report | Integrity between captures, jobs and files falls on the code; no transactional status rules | The data is relational and the rules matter more than flexibility |
+| PostgreSQL with the report as one JSON column | Fewer tables | Metrics without types or checks; not 3NF | Metrics are queried and checked against budgets, so they need columns |
+| A separate queue (Redis, RabbitMQ) | Mature queue features | A second store to keep consistent with job rows | The job table with `SKIP LOCKED` is the queue; one transaction covers status and results |
+
+**Consequences.**
+
+- Positive: rules are checked for every writer, not only for the API; a successful job always
+  has its metrics and files (one transaction); several workers share the queue safely; the
+  support role sees only views and masked e-mails.
+- Negative: the service needs PostgreSQL even for a local run (Docker); roles must be created
+  on a new server before the migrations (`db/init/01-roles.sh` or the hosting console).
+- Neutral: files stay in the object store; the database holds their keys, sizes and hashes.
+
 ## 1. Choice of DBMS
 
 **PostgreSQL 17**, a transactional (OLTP) relational database. The data is a set of linked
@@ -33,6 +74,9 @@ service team's commands. PostgreSQL also gives what the service needs beyond tha
 - transactional DDL, so a failed migration leaves no half-built schema.
 
 There is no analytical load and no unstructured data, so no OLAP or NoSQL store is used.
+Data layers (raw → staging → data mart) are not needed either: raw input is the capture zip in
+the object store, the database holds only validated records, and the read model the API needs
+is the view `v_job_status`.
 Hosted PostgreSQL (for example Supabase) runs the same migrations.
 
 ## 2. Logical schema
@@ -222,11 +266,11 @@ Captures and packages are deleted 90 days after the last opening (`nvc-service p
   it differs from the migrations. Another test migrates a fresh database up, down to empty and
   up again.
 
-| Revision | Content |
-|----------|---------|
-| 0001 | Tables, keys, constraints, indexes, comments |
-| 0002 | Grants for `app_read` and `app_write`, `v_job_status`, status triggers, retention functions |
-| 0003 | `erasure_requests`, `mask_email`, the masked view, `erase_job_data` |
+| Revision | Content | Date |
+|----------|---------|------|
+| 0001 | Tables, keys, constraints, indexes, comments | 2026-11-11 |
+| 0002 | Grants for `app_read` and `app_write`, `v_job_status`, status triggers, retention functions | 2026-11-11 |
+| 0003 | `erasure_requests`, `mask_email`, the masked view, `erase_job_data` | 2026-11-11 |
 
 ## 10. Test data
 
@@ -278,7 +322,56 @@ docker compose --profile test up -d db-test
 NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres pytest
 ```
 
-## 12. Data dictionary
+## 12. Requirements checklist
+
+Rubric of the Database criterion, transactional databases (OLTP). ✅ met, ⚠️ partly, — not
+applicable with the reason.
+
+| # | Requirement | Status | Evidence |
+|---|-------------|--------|----------|
+| 1 | Data dictionary: tables, columns, types, keys, data quality expectations | ✅ | Section 15, generated from the database; expectations are in the descriptions and the checks of each table |
+| 2 | How integrity is kept and transactions are handled | ✅ | Section 4 |
+| 3 | Logical schema, clear blocks, colour coding | ✅ | Section 2, `database-schema.png` |
+| 4 | DDL script | ✅ | `db/schema.sql` (generated from the migrations, checked by a test) |
+| 5 | Modern relational DBMS | ✅ | PostgreSQL 17, section 1 |
+| 6 | Normalised to 3NF | ✅ | Section 3 |
+| 7 | Enough tables and different relationship types | ✅ | 15 tables; one-to-many, one-to-one, many-to-many (section 2) |
+| 8 | Primary and foreign keys, constraints, meaningful types | ✅ | Sections 4 and 15 |
+| 9 | Structure created by scripts or migrations, kept in Git | ✅ | `db/migrations/versions/`, section 9 |
+| 10 | Enough test records, edge cases | ✅ | `db/seed/demo.sql`, section 10 |
+| 11 | Scripts for reference tables | ✅ | `db/seed/reference.sql` |
+| 12 | Roles app_read, app_write, admin | ✅ | Section 5, `db/init/01-roles.sh` |
+| 13 | Application does not run as superuser | ✅ | Services connect as `nvc_app`; test `test_application_role_is_not_a_superuser…` |
+| 14 | Permissions updated when objects are added | ✅ | No default grants; test `test_privileges_match_the_matrix` fails on an object missing from the matrix |
+| 15 | Passwords only encrypted, no MD5 or SHA-1 | ✅ | No user passwords; tokens stored as SHA-256 (section 5); role passwords SCRAM-SHA-256 |
+| 16 | Integrity through constraints and transactions | ✅ | Section 4 |
+| 17 | No plain-text passwords, no CSV as storage, no unstructured JSON | ✅ | The former JSON metrics are typed tables (section 3) |
+| 18 | Different DBMS types when needed | — | Not needed: one transactional store (section 1) |
+| 19 | Data layers when needed | — | Not needed: no analytics; raw input stays in the object store (section 1) |
+| 20 | Structure versioning described | ✅ | Section 9 |
+| 21 | Indexes, justified | ✅ | Section 6 |
+| 22 | Triggers, procedures, functions with business logic | ✅ | Section 7 |
+| 23 | Views | ✅ | `v_job_status`, `erasure_requests_masked` |
+| 24 | Masking of personal data | ✅ | Section 8 |
+
+## 13. Known limitations
+
+| Limitation | Impact | Potential solution |
+|------------|--------|--------------------|
+| One build worker in Compose | Builds wait in the queue one by one (about 12 s each) | Start more worker containers: the queue already uses `SKIP LOCKED` |
+| Files are deleted after the database commit | A failure in between can leave a stray file in the object store | A periodic sweep of keys that have no row |
+| Roles are created outside the migrations | A new server needs `01-roles.sh` or the console first | Keep the script as the single source; migration 0002 stops with a clear message if roles are missing |
+| Erasure requests are recorded with the CLI | No form for the user; the team enters the e-mail | Acceptable without an admin panel (business analysis 2.3) |
+| No load test | Behaviour on large tables is judged from query plans | Load test with generated data before production |
+
+## 14. References
+
+- PostgreSQL 17 documentation: constraints, privileges on views and functions, `SELECT … FOR UPDATE SKIP LOCKED`, `SECURITY DEFINER` functions.
+- Alembic and SQLAlchemy 2.0 documentation.
+- Regulation (EU) 2016/679 (GDPR), Art. 5, 6, 17.
+- Code: [`src/nvc/service/db.py`](../src/nvc/service/db.py), [`api.py`](../src/nvc/service/api.py), [`worker.py`](../src/nvc/service/worker.py), [`migrate.py`](../src/nvc/service/migrate.py).
+
+## 15. Data dictionary
 
 Generated from the migrated database and its `COMMENT`s by `nvc-service data-dictionary`;
 a test fails when this section differs from the database.

@@ -25,5 +25,6 @@ var/
 # Secrets: passwords live in .env (see .env.example), never in git
 .env
 
-# Generated page of the UX specification (the PDF is committed)
-docs/ux/spec.html
+# UX specification: only the PDF is kept in git; its sources stay local
+docs/ux/*
+!docs/ux/NVC-Maps-UX-Specification.pdf

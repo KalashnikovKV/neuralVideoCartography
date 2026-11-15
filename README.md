@@ -47,8 +47,7 @@ same methods, and a hosted PostgreSQL takes the same migrations via `NVC_DATABAS
 
 The UX specification of the capture app and the web client — research and personas, scenarios,
 navigation, style and components, screens with errors and validation, clickable prototype,
-accessibility checklist — is one PDF: **[docs/ux/NVC-Maps-UX-Specification.pdf](docs/ux/NVC-Maps-UX-Specification.pdf)**
-(sources and build: [docs/ux/](docs/ux/README.md)).
+accessibility checklist — is one PDF: **[docs/ux/NVC-Maps-UX-Specification.pdf](docs/ux/NVC-Maps-UX-Specification.pdf)**.
 
 ## Database
 
