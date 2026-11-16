@@ -179,7 +179,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if found:
                     return Caller(*found)
         raise HTTPException(
-            401, "You are not signed in. Request a sign-in link in the NVC Maps app."
+            401,
+            "You are not signed in. Open the sign-in page and scan its QR code "
+            "with the NVC Maps app.",
         )
 
     def own_job(job_id: str, who: Caller) -> Any:
