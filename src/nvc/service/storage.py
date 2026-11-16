@@ -29,6 +29,10 @@ class LocalStore:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
 
+    def copy(self, source_key: str, target_key: str) -> None:
+        """Copy an object inside the store, e.g. a sample capture into a reviewer's workspace."""
+        self.put(target_key, self._path(source_key))
+
     def fetch(self, key: str, destination: Path) -> None:
         shutil.copyfile(self._path(key), destination)
 

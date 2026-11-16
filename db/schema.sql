@@ -504,3 +504,99 @@ COMMENT ON FUNCTION erase_job_data(bigint) IS 'Carry out an erasure request; ret
 GRANT SELECT ON erasure_requests_masked TO app_read, app_write;
 GRANT EXECUTE ON FUNCTION mask_email(text) TO app_read, app_write;
 GRANT EXECUTE ON FUNCTION erase_job_data(bigint) TO app_write;
+
+-- Migration 0004: Pairing a computer with the phone app by QR code or typed code; connected computers.
+-- A computer asks to be connected: the login page shows a QR code and a typed code, the
+-- phone app approves one of them, the browser that holds the third secret gets a session.
+-- Only SHA-256 hashes are stored; every secret is random and lives two minutes.
+CREATE TABLE pairings (
+    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    browser_hash char(64) NOT NULL UNIQUE CHECK (browser_hash ~ '^[0-9a-f]{64}$'),
+    scan_hash    char(64) NOT NULL UNIQUE CHECK (scan_hash ~ '^[0-9a-f]{64}$'),
+    code_hash    char(64) NOT NULL UNIQUE CHECK (code_hash ~ '^[0-9a-f]{64}$'),
+    browser      text NOT NULL CHECK (char_length(browser) BETWEEN 1 AND 80),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    expires_at   timestamptz NOT NULL,
+    approved_by  uuid REFERENCES owners (id) ON DELETE CASCADE,
+    approved_at  timestamptz,
+    CONSTRAINT pairings_expire_after_creation CHECK (expires_at > created_at),
+    CONSTRAINT pairings_approval_complete CHECK ((approved_by IS NULL) = (approved_at IS NULL)),
+    CONSTRAINT pairings_approved_in_time CHECK (approved_at <= expires_at)
+);
+CREATE INDEX pairings_expires_idx ON pairings (expires_at);
+CREATE INDEX pairings_approved_by_idx ON pairings (approved_by);
+COMMENT ON TABLE pairings IS 'A computer waiting to be connected to a phone; deleted when the browser signs in or soon after it expires.';
+COMMENT ON COLUMN pairings.id IS 'Surrogate key.';
+COMMENT ON COLUMN pairings.browser_hash IS 'SHA-256 of the secret in the httpOnly cookie of the browser that asked; only that browser can take the session.';
+COMMENT ON COLUMN pairings.scan_hash IS 'SHA-256 of the secret inside the QR code on the login page.';
+COMMENT ON COLUMN pairings.code_hash IS 'SHA-256 of the 8-character code shown under the QR code, for typing into the app instead of scanning.';
+COMMENT ON COLUMN pairings.browser IS 'Browser and system of the computer, e.g. Chrome on macOS, shown on the phone before approval.';
+COMMENT ON COLUMN pairings.created_at IS 'When the login page asked.';
+COMMENT ON COLUMN pairings.expires_at IS 'Two minutes later the QR code and the code stop working.';
+COMMENT ON COLUMN pairings.approved_by IS 'The phone owner who approved; empty while waiting.';
+COMMENT ON COLUMN pairings.approved_at IS 'When the phone approved.';
+
+-- A connected computer is recorded as a link of kind pair: the session keeps pointing at a
+-- link, and the link names the owner, as for one-time and test links.
+ALTER TABLE links DROP CONSTRAINT links_kind_check;
+ALTER TABLE links ADD CONSTRAINT links_kind_check CHECK (kind IN ('once', 'test', 'pair'));
+COMMENT ON COLUMN links.kind IS 'once: one-time link for the service team; test: reusable link to the reference jobs; pair: a computer connected by the phone app.';
+
+ALTER TABLE sessions ADD COLUMN id bigint GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE sessions ADD CONSTRAINT sessions_id_key UNIQUE (id);
+ALTER TABLE sessions ADD COLUMN browser text CHECK (char_length(browser) BETWEEN 1 AND 80);
+COMMENT ON COLUMN sessions.id IS 'Public number of the session, so the phone app can list and disconnect computers without seeing the cookie hash.';
+COMMENT ON COLUMN sessions.browser IS 'Browser and system of the connected computer; empty for sessions opened by a link.';
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON pairings TO app_write;
+GRANT USAGE ON SEQUENCE sessions_id_seq TO app_write;
+
+-- Migration 0005: Reviewer access: the test link opens a guest workspace where sample captures are built.
+-- Everyone who opens the test link gets an own guest owner. A reviewer picks one of the sample
+-- captures (owned by the reference owner, recorded with the phone app); the service copies it
+-- into the reviewer's workspace and builds it there, so the reviewer goes through the whole flow.
+ALTER TABLE owners DROP CONSTRAINT owners_kind_check;
+ALTER TABLE owners ADD CONSTRAINT owners_kind_check CHECK (kind IN ('device', 'reference', 'guest'));
+COMMENT ON TABLE owners IS 'Owner of captures: a registered phone, the single owner of the sample captures, or a reviewer. No names, e-mails or accounts.';
+COMMENT ON COLUMN owners.kind IS 'device: a phone; reference: the owner of the sample captures; guest: a reviewer who opened the test link (removed after 7 days).';
+COMMENT ON COLUMN owners.key_hash IS 'SHA-256 of the device key (256 random bits); the key itself is never stored. Empty for the reference owner and for reviewers.';
+
+ALTER TABLE links DROP CONSTRAINT links_kind_check;
+ALTER TABLE links ADD CONSTRAINT links_kind_check CHECK (kind IN ('once', 'test', 'pair', 'guest'));
+COMMENT ON TABLE links IS 'How a browser got access: one-time link of the service team, the reusable reviewer link, a computer connected by the phone app, or one reviewer workspace.';
+COMMENT ON COLUMN links.kind IS 'once: one-time link for the service team; test: reusable reviewer link; pair: a computer connected by the phone app; guest: the session of one reviewer.';
+COMMENT ON COLUMN links.expires_at IS 'End of a one-time link; empty for the other kinds.';
+
+ALTER TABLE captures ADD COLUMN note text CHECK (char_length(note) BETWEEN 1 AND 200);
+COMMENT ON COLUMN captures.note IS 'What a sample capture shows and what the reviewer should expect; empty for other captures.';
+
+-- Retention now also clears reviewer workspaces: their captures with files, then the owners
+-- (links and sessions go with them).
+DROP FUNCTION purge_expired(integer);
+CREATE FUNCTION purge_expired(retention_days integer, guest_days integer DEFAULT 7)
+RETURNS TABLE (removed_capture bigint, file_key text)
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF retention_days < 1 OR guest_days < 1 THEN
+        RAISE EXCEPTION 'retention must be at least 1 day, got % and %', retention_days, guest_days;
+    END IF;
+    RETURN QUERY
+    SELECT d.removed_capture, d.file_key
+    FROM delete_captures(ARRAY(
+        SELECT c.id
+        FROM captures c
+        JOIN owners o ON o.id = c.owner_id
+        WHERE (o.kind = 'device'
+               AND NOT EXISTS (
+                   SELECT 1 FROM jobs j
+                   WHERE j.capture_id = c.id
+                     AND (j.status IN ('queued', 'running')
+                          OR j.last_opened_at >= now() - make_interval(days => retention_days))))
+           OR (o.kind = 'guest' AND o.created_at < now() - make_interval(days => guest_days))
+    )) d;
+    DELETE FROM owners o
+    WHERE o.kind = 'guest' AND o.created_at < now() - make_interval(days => guest_days);
+END
+$$;
+COMMENT ON FUNCTION purge_expired(integer, integer) IS 'Delete phone captures not opened for retention_days and reviewer workspaces older than guest_days; returns the object-store keys to delete.';
+GRANT EXECUTE ON FUNCTION purge_expired(integer, integer) TO app_write;

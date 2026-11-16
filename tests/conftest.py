@@ -106,7 +106,7 @@ TEST_ROLES = (
 )
 DATA_TABLES = (
     "owners, captures, jobs, job_metrics, job_warnings, job_checks, artifacts, job_events, "
-    "links, sessions, erasure_requests"
+    "links, sessions, pairings, erasure_requests"
 )
 
 

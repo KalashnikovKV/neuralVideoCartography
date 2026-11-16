@@ -42,9 +42,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     login.add_argument("--key", help="Existing device key")
     commands.add_parser("test-link", help="Issue the test link; the previous one stops working")
-    reference = commands.add_parser("add-reference", help="Queue a reference capture (S1, N1, …)")
+    reference = commands.add_parser(
+        "add-reference", help="Add a sample capture for reviewers (S1, N1, …) and build it"
+    )
     reference.add_argument("bundle", type=Path)
-    reference.add_argument("--label", required=True)
+    reference.add_argument("--label", required=True, help="Short name, e.g. 'S1 · Desk corner'")
+    reference.add_argument("--note", help="What it shows and what to expect, for the reviewer")
     commands.add_parser("purge", help="Delete captures not opened for the retention period")
     commands.add_parser("migrate", help="Migrate the schema and load reference data (schema owner)")
     commands.add_parser("schema-sql", help="Print the DDL of all migrations (db/schema.sql)")
@@ -184,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
                     owner_id=owner_id,
                     sha256=sha,
                     label=args.label,
+                    note=args.note,
                     size_bytes=args.bundle.stat().st_size,
                     storage_key=key,
                     uploaded_at=moment,

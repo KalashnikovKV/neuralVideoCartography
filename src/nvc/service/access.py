@@ -1,4 +1,4 @@
-"""Device keys, one-time and test links, browser sessions."""
+"""Device keys, one-time and test links, reviewer workspaces, browser sessions."""
 
 from __future__ import annotations
 
@@ -9,9 +9,11 @@ from sqlalchemy import and_, delete, insert, select, update
 from sqlalchemy.engine import Connection
 
 from nvc.service.db import (
+    LINK_GUEST,
     LINK_ONCE,
     LINK_TEST,
     OWNER_DEVICE,
+    OWNER_GUEST,
     OWNER_REFERENCE,
     links,
     new_token,
@@ -68,10 +70,14 @@ def create_login_link(conn: Connection, owner_id: str, ttl_sec: int) -> str:
 
 
 def replace_test_link(conn: Connection) -> str:
-    """Issue a new test link; the old one and every session opened by it stop working."""
+    """Issue a new test link; the old one and every reviewer session stop working.
+
+    Reviewer workspaces keep their uploads until retention removes them (7 days).
+    """
     moment = now()
     old = select(links.c.token_hash).where(links.c.kind == LINK_TEST, links.c.revoked_at.is_(None))
-    conn.execute(delete(sessions).where(sessions.c.link_hash.in_(old)))
+    guests = select(links.c.token_hash).where(links.c.kind == LINK_GUEST)
+    conn.execute(delete(sessions).where(sessions.c.link_hash.in_(old.union(guests))))
     conn.execute(
         update(links)
         .where(links.c.kind == LINK_TEST, links.c.revoked_at.is_(None))
@@ -134,3 +140,46 @@ def session_owner(conn: Connection, session: str) -> tuple[str, str] | None:
         .where(and_(sessions.c.token_hash == token_hash(session), sessions.c.expires_at > now()))
     ).first()
     return (row.id, row.kind) if row else None
+
+
+def end_session(conn: Connection, session: str) -> None:
+    """Sign a browser out: the session row goes, the link that opened it stays spent."""
+    conn.execute(delete(sessions).where(sessions.c.token_hash == token_hash(session)))
+
+
+def open_reviewer_workspace(
+    conn: Connection, test_token: str, session_ttl_sec: int, browser: str
+) -> str | None:
+    """Trade the test link for a fresh guest workspace and its session, or None if it is revoked.
+
+    Each reviewer sees the sample maps and only their own uploads, never another reviewer's.
+    """
+    moment = now()
+    valid = conn.execute(
+        select(links.c.token_hash).where(
+            links.c.token_hash == token_hash(test_token),
+            links.c.kind == LINK_TEST,
+            links.c.revoked_at.is_(None),
+        )
+    ).first()
+    if valid is None:
+        return None
+    guest_id = str(uuid.uuid4())
+    conn.execute(insert(owners).values(id=guest_id, kind=OWNER_GUEST, created_at=moment))
+    link_hash = token_hash(new_token())
+    conn.execute(
+        insert(links).values(
+            token_hash=link_hash, owner_id=guest_id, kind=LINK_GUEST, created_at=moment
+        )
+    )
+    session = new_token()
+    conn.execute(
+        insert(sessions).values(
+            token_hash=token_hash(session),
+            link_hash=link_hash,
+            created_at=moment,
+            expires_at=moment + timedelta(seconds=session_ttl_sec),
+            browser=browser[:80],
+        )
+    )
+    return session

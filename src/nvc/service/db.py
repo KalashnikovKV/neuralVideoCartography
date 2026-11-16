@@ -22,6 +22,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Identity,
     Integer,
@@ -40,8 +41,11 @@ JOB_STATUSES = ("queued", "running", "success", "fail")
 ACTIVE_STATUSES = ("queued", "running")
 OWNER_DEVICE = "device"
 OWNER_REFERENCE = "reference"
+OWNER_GUEST = "guest"
 LINK_ONCE = "once"
 LINK_TEST = "test"
+LINK_PAIR = "pair"
+LINK_GUEST = "guest"
 FAULT_SERVICE = "service"
 
 metadata = MetaData()
@@ -107,6 +111,7 @@ captures = Table(
     Column("depth_frames", Integer, nullable=False),
     Column("storage_key", Text, nullable=False),
     _at("uploaded_at"),
+    Column("note", Text),
 )
 
 jobs = Table(
@@ -198,6 +203,22 @@ sessions = Table(
     Column("link_hash", CHAR(64), ForeignKey("links.token_hash"), nullable=False),
     _at("created_at"),
     _at("expires_at"),
+    Column("id", BigInteger, Identity(always=True), unique=True),
+    Column("browser", Text),
+)
+
+pairings = Table(
+    "pairings",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True, server_default=FetchedValue()),
+    Column("browser_hash", CHAR(64), nullable=False),
+    Column("scan_hash", CHAR(64), nullable=False),
+    Column("code_hash", CHAR(64), nullable=False),
+    Column("browser", Text, nullable=False),
+    _at("created_at"),
+    _at("expires_at"),
+    Column("approved_by", Uuid(as_uuid=False), ForeignKey("owners.id")),
+    _at("approved_at", nullable=True),
 )
 
 erasure_requests = Table(

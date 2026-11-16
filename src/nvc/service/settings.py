@@ -17,6 +17,8 @@ class Settings:
     api_docs: bool = False
     forwarded_allow_ips: str = "127.0.0.1"
     login_link_ttl_sec: int = 600
+    # A QR code / pairing code on the login page lives 2 minutes, then the page shows a new one.
+    pairing_ttl_sec: int = 120
     session_ttl_sec: int = 7 * 24 * 3600
     retention_days: int = 90
     max_upload_bytes: int = 400 * 1024 * 1024

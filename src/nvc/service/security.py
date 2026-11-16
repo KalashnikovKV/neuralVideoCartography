@@ -70,11 +70,11 @@ class GuardMiddleware:
         }
         origin = headers.get("origin")
         if origin is not None and origin != self.allowed_origin:
-            await _reject(send, 403, "Запрос с чужого сайта отклонён.")
+            await _reject(send, 403, "A request from another site was rejected.")
             return
         declared = headers.get("content-length")
         if declared is not None and declared.isdigit() and int(declared) > self.max_body_bytes:
-            await _reject(send, 413, "Файл съёмки больше 400 МБ.")
+            await _reject(send, 413, "The capture file is larger than 400 MB.")
             return
 
         received = 0
@@ -99,7 +99,7 @@ class GuardMiddleware:
             await self.app(scope, counted, tracked_send)
         except _BodyTooLarge:
             if not started:
-                await _reject(send, 413, "Файл съёмки больше 400 МБ.")
+                await _reject(send, 413, "The capture file is larger than 400 MB.")
 
 
 class SecurityHeadersMiddleware:

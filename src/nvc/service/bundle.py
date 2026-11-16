@@ -16,10 +16,10 @@ MAX_METADATA_BYTES = 1024 * 1024
 MAX_UNPACKED_BYTES = 2 * 1024**3
 
 PARTS = {
-    "video": "видео",
-    "poses": "позы",
-    "metadata": "метаданные",
-    "depth": "глубина LiDAR",
+    "video": "video",
+    "poses": "camera poses",
+    "metadata": "metadata",
+    "depth": "LiDAR depth",
 }
 
 
@@ -60,9 +60,9 @@ def _checked_entries(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     """Entries to unpack, refusing zip bombs before a single byte is written."""
     entries = [info for info in archive.infolist() if not info.filename.startswith("__MACOSX/")]
     if len(entries) > MAX_ENTRIES:
-        raise BundleError(f"В съёмке больше {MAX_ENTRIES} файлов.")
+        raise BundleError(f"The capture has more than {MAX_ENTRIES} files.")
     if sum(info.file_size for info in entries) > MAX_UNPACKED_BYTES:
-        raise BundleError("Распакованная съёмка больше 2 ГБ.")
+        raise BundleError("The unpacked capture is larger than 2 GB.")
     return entries
 
 
@@ -72,7 +72,7 @@ def zip_names(path: Path) -> list[str]:
         with zipfile.ZipFile(path) as archive:
             return [info.filename for info in _checked_entries(archive)]
     except zipfile.BadZipFile as exc:
-        raise BundleError("Файл не похож на zip.") from exc
+        raise BundleError("This file is not a zip archive.") from exc
 
 
 def extract(path: Path, destination: Path) -> BundleFiles:

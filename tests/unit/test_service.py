@@ -12,7 +12,7 @@ pytest.importorskip("fastapi")
 import logging  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import update  # noqa: E402
+from sqlalchemy import select, text, update  # noqa: E402
 
 from nvc.service import access, bundle, worker  # noqa: E402
 from nvc.service.api import SESSION_COOKIE, create_app  # noqa: E402
@@ -56,10 +56,12 @@ def device(client: TestClient) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
-def link_token(client: TestClient, phone: dict[str, str]) -> str:
-    url = client.post("/api/links", headers=phone).json()["url"]
-    assert url.startswith("http://test/auth/")
-    return url.rsplit("/", 1)[1]
+def link_token(settings: Settings, phone: dict[str, str]) -> str:
+    """A one-time link as the service team issues it (`nvc-service login-link`)."""
+    with connect(settings.database_url).begin() as conn:
+        owner = access.owner_for_device_key(conn, phone["Authorization"].split(" ", 1)[1])
+        assert owner is not None
+        return access.create_login_link(conn, owner, settings.login_link_ttl_sec)
 
 
 def redeem(client: TestClient, token: str):  # noqa: ANN201
@@ -67,7 +69,12 @@ def redeem(client: TestClient, token: str):  # noqa: ANN201
 
 
 def browser(client: TestClient, phone: dict[str, str]) -> TestClient:
-    assert redeem(client, link_token(client, phone)).status_code == 204
+    """Sign the test client's browser in by pairing it with the phone, as a user does."""
+    code = client.post("/api/pairings").json()["code"]
+    assert (
+        client.post("/api/pairings/approve", json={"code": code}, headers=phone).status_code == 204
+    )
+    assert client.post("/api/pairings/claim").json() == {"status": "connected"}
     return client
 
 
@@ -83,7 +90,7 @@ def test_missing_parts_reads_root_or_one_folder() -> None:
 
     assert missing_parts(names(bundle_bytes())) == []
     assert missing_parts(names(bundle_bytes(folder="capture/"))) == []
-    assert missing_parts(names(bundle_bytes(depth=False))) == ["глубина LiDAR"]
+    assert missing_parts(names(bundle_bytes(depth=False))) == ["LiDAR depth"]
 
 
 def test_capture_info_keeps_only_values_the_table_accepts(tmp_path: Path) -> None:
@@ -122,7 +129,7 @@ def test_health_answers_without_session(client: TestClient) -> None:
 def test_upload_rejects_incomplete_bundle(client: TestClient) -> None:
     response = upload(client, bundle_bytes(depth=False), device(client))
     assert response.status_code == 400
-    assert response.json()["detail"]["missing"] == ["глубина LiDAR"]
+    assert response.json()["detail"]["missing"] == ["LiDAR depth"]
 
 
 def test_same_capture_returns_the_existing_job(client: TestClient) -> None:
@@ -151,10 +158,12 @@ def test_same_capture_after_a_failure_is_built_again(
     assert worker.claim(connect(settings.database_url)) == job_id
 
 
-def test_one_time_link_signs_in_once_and_only_by_post(client: TestClient) -> None:
+def test_one_time_link_signs_in_once_and_only_by_post(
+    client: TestClient, settings: Settings
+) -> None:
     phone = device(client)
     upload(client, bundle_bytes(), phone)
-    token = link_token(client, phone)
+    token = link_token(settings, phone)
     assert client.get(f"/auth/{token}").status_code == 404  # opening the link signs nothing in
     assert redeem(client, token).status_code == 204
     assert client.cookies.get(SESSION_COOKIE)
@@ -165,7 +174,7 @@ def test_one_time_link_signs_in_once_and_only_by_post(client: TestClient) -> Non
 
 
 def test_expired_link_does_not_sign_in(client: TestClient, settings: Settings) -> None:
-    token = link_token(client, device(client))
+    token = link_token(settings, device(client))
     engine = connect(settings.database_url)
     with engine.begin() as conn:
         issued = now() - timedelta(minutes=11)
@@ -182,37 +191,67 @@ def test_other_owner_job_is_not_found(client: TestClient) -> None:
     assert client.get(f"/api/jobs/{job_id}/files/map.glb").status_code == 404
 
 
-def test_test_link_shows_only_reference_jobs_and_can_be_replaced(
+def test_reviewer_builds_a_sample_capture_in_a_private_workspace(
     client: TestClient, settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    upload(client, bundle_bytes(), device(client))
+    phone_app = TestClient(client.app, follow_redirects=False)
+    phone = device(phone_app)
+    private = upload(phone_app, bundle_bytes(salt="private"), phone).json()["id"]
     engine = connect(settings.database_url)
     with engine.begin() as conn:
-        owner = access.reference_owner(conn)
         old = access.replace_test_link(conn)
-    reference = Path(settings.storage_dir / "ref.zip")
-    reference.write_bytes(bundle_bytes(salt="ref"))
+        private_capture = conn.execute(
+            select(jobs.c.capture_id).where(jobs.c.id == private)
+        ).scalar_one()
+    sample_zip = Path(settings.storage_dir / "S1.zip")
+    sample_zip.write_bytes(bundle_bytes(salt="sample"))
     monkeypatch.setenv("NVC_DATABASE_URL", settings.database_url)
     monkeypatch.setenv("NVC_STORAGE_DIR", str(settings.storage_dir))
-    assert main(["add-reference", str(reference), "--label", "S1"]) == 0
+    label, note = "S1 · Desk corner", "A good capture: the service builds a walkable map."
+    assert main(["add-reference", str(sample_zip), "--label", label, "--note", note]) == 0
 
-    assert client.get(f"/t/{old}").status_code == 303
-    listed = client.get("/api/jobs").json()
-    assert [job["label"] for job in listed] == ["S1"]
-    assert client.get("/api/session").json() == {"kind": "reference", "can_upload": False}
-    assert upload(client, bundle_bytes(salt="x")).status_code == 403
+    reviewer = client
+    assert reviewer.get(f"/t/{old}").headers["location"] == "/maps"
+    assert reviewer.get("/api/session").json() == {"kind": "guest", "can_upload": True}
+    assert reviewer.get("/api/jobs").json() == []
+    samples = reviewer.get("/api/samples").json()
+    assert [(item["label"], item["note"], item["job_id"]) for item in samples] == [
+        (label, note, None)
+    ]
 
+    built = reviewer.post(f"/api/samples/{samples[0]['id']}/build")
+    assert built.status_code == 201
+    job = built.json()
+    assert job["status"] == "queued" and job["label"] == label
+    again = reviewer.post(f"/api/samples/{samples[0]['id']}/build")
+    assert again.status_code == 200 and again.json()["id"] == job["id"]
+    assert reviewer.get("/api/samples").json()[0]["job_id"] == job["id"]
+    assert [item["id"] for item in reviewer.get("/api/jobs").json()] == [job["id"]]
+    copied = LocalStore(settings.storage_dir / "objects").root / f"captures/{job['id']}.zip"
+    assert copied.read_bytes() == sample_zip.read_bytes()
+
+    # Only sample captures can be built this way: never a phone owner's private capture.
+    assert reviewer.post(f"/api/samples/{private_capture}/build").status_code == 404
+    assert reviewer.get(f"/api/jobs/{private}").status_code == 404
+    # Phone owners do not see the samples; another reviewer has an own empty workspace.
+    assert phone_app.get("/api/samples", headers=phone).status_code == 403
+    other = TestClient(client.app, follow_redirects=False)
+    other.get(f"/t/{old}")
+    assert other.get("/api/samples").json()[0]["job_id"] is None
+    assert other.get(f"/api/jobs/{job['id']}").status_code == 404
+
+    # A new reviewer link ends every reviewer session; the old link no longer opens anything.
     with engine.begin() as conn:
         new = access.replace_test_link(conn)
-        assert access.reference_owner(conn) == owner
-    assert client.get("/api/jobs").status_code == 401
-    client.cookies.clear()
-    assert client.get(f"/t/{old}").headers["location"] == "/login?expired=1"
-    assert client.get(f"/t/{new}").status_code == 303
+    assert reviewer.get("/api/jobs").status_code == 401
+    assert other.get("/api/jobs").status_code == 401
+    fresh = TestClient(client.app, follow_redirects=False)
+    assert fresh.get(f"/t/{old}").headers["location"] == "/login?link=expired"
+    assert fresh.get(f"/t/{new}").headers["location"] == "/maps"
 
 
-def test_cross_site_post_is_rejected(client: TestClient) -> None:
-    token = link_token(client, device(client))
+def test_cross_site_post_is_rejected(client: TestClient, settings: Settings) -> None:
+    token = link_token(settings, device(client))
     response = client.post(
         "/api/auth/redeem", json={"token": token}, headers={"Origin": "https://evil.example"}
     )
@@ -225,7 +264,7 @@ def test_oversized_body_is_rejected_before_parsing(client: TestClient, settings:
     too_big = str(settings.max_upload_bytes + 2 * 1024 * 1024)
     response = client.post("/api/jobs", content=b"x", headers={**phone, "Content-Length": too_big})
     assert response.status_code == 413
-    assert "Файл съёмки больше 400 МБ" in response.text
+    assert "The capture file is larger than 400 MB" in response.text
 
 
 def test_zip_bomb_is_rejected(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,7 +274,7 @@ def test_zip_bomb_is_rejected(client: TestClient, monkeypatch: pytest.MonkeyPatc
         archive.writestr("video.mp4", b"\0" * 4096)
     response = upload(client, buffer.getvalue(), device(client))
     assert response.status_code == 400
-    assert "2 ГБ" in response.json()["detail"]["message"]
+    assert "2 GB" in response.json()["detail"]["message"]
 
 
 def test_device_registration_is_rate_limited(client: TestClient) -> None:
@@ -325,7 +364,7 @@ def test_worker_fail_has_reason_and_no_package(client: TestClient, settings: Set
     browser(client, phone)
     job = client.get(f"/api/jobs/{job_id}").json()
     assert job["status"] == "fail" and len(job["reason"]) <= 120
-    assert "Позы камеры" in job["reason"]
+    assert "camera poses" in job["reason"]
     assert client.get(f"/api/jobs/{job_id}/files/package.zip").status_code == 409
     assert upload(client, bundle_bytes(), phone).json()["status"] == "fail"
 
@@ -336,7 +375,7 @@ def test_worker_timeout_fails_with_reason(client: TestClient, settings: Settings
     assert run_queued(settings, lambda *_: worker.BuildOutcome("timeout", "killed")) == "fail"
     browser(client, phone)
     reason = client.get(f"/api/jobs/{job_id}").json()["reason"]
-    assert reason.startswith("Сборка не уложилась в отведённое время")
+    assert reason.startswith("The build took too long")
 
 
 def test_stale_job_is_retried_once_then_failed(client: TestClient, settings: Settings) -> None:
@@ -364,3 +403,137 @@ def test_build_job_child_reports_the_exception_class(tmp_path: Path) -> None:
     missing = tmp_path / "missing.mp4"
     build_job.main([str(missing), str(missing), str(missing), str(tmp_path / "out"), str(outcome)])
     assert json.loads(outcome.read_text())["error"] is not None
+
+
+# --- Connecting a computer: QR code or typed code, approved on the phone -----------------
+
+MAC_CHROME = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def new_client(client: TestClient) -> TestClient:
+    """Another device on the same service: its own cookie jar."""
+    return TestClient(client.app, follow_redirects=False)
+
+
+def test_pairing_by_code_signs_in_only_the_browser_that_asked(client: TestClient) -> None:
+    computer, phone_app, stranger = client, new_client(client), new_client(client)
+    phone = device(phone_app)
+    job_id = upload(phone_app, bundle_bytes(), phone).json()["id"]
+
+    started = computer.post("/api/pairings", headers={"User-Agent": MAC_CHROME}).json()
+    assert started["qr"].startswith("nvcmaps://pair?s=") and len(started["code"]) == 9
+    assert computer.post("/api/pairings/claim").json() == {"status": "pending"}
+
+    asked = phone_app.post("/api/pairings/inspect", json={"code": started["code"]}, headers=phone)
+    assert asked.json()["browser"] == "Chrome on macOS"
+    # Seeing the code is not enough: the stranger has no cookie of the computer.
+    assert stranger.post("/api/pairings/claim").json() == {"status": "expired"}
+    approved = phone_app.post(
+        "/api/pairings/approve", json={"code": started["code"]}, headers=phone
+    )
+    assert approved.status_code == 204
+    assert stranger.post("/api/pairings/claim").json() == {"status": "expired"}
+    assert stranger.get("/api/jobs").status_code == 401
+
+    assert computer.post("/api/pairings/claim").json() == {"status": "connected"}
+    assert [job["id"] for job in computer.get("/api/jobs").json()] == [job_id]
+    # The session is handed out once; the code cannot be approved again.
+    assert computer.post("/api/pairings/claim").json() == {"status": "expired"}
+    again = phone_app.post("/api/pairings/approve", json={"code": started["code"]}, headers=phone)
+    assert again.status_code == 404
+
+
+def test_pairing_by_qr_code(client: TestClient) -> None:
+    computer, phone_app = client, new_client(client)
+    phone = device(phone_app)
+    qr = computer.post("/api/pairings").json()["qr"]
+    assert (
+        phone_app.post("/api/pairings/approve", json={"qr": qr}, headers=phone).status_code == 204
+    )
+    assert computer.post("/api/pairings/claim").json() == {"status": "connected"}
+    assert computer.get("/api/session").json()["kind"] == "device"
+
+
+def test_pairing_rejects_wrong_expired_and_foreign_codes(
+    client: TestClient, settings: Settings
+) -> None:
+    computer, phone_app = client, new_client(client)
+    phone = device(phone_app)
+    code = computer.post("/api/pairings").json()["code"]
+
+    def approve(**key: str) -> int:
+        return phone_app.post("/api/pairings/approve", json=key, headers=phone).status_code
+
+    assert approve(code="not-a-code") == 400
+    assert approve(qr="https://evil.example/pair?s=" + "a" * 43) == 400
+    assert approve(code="ABCD-EFGH") == 404
+    assert phone_app.post("/api/pairings/approve", json={}, headers=phone).status_code == 400
+    # Only the phone app approves: a signed-in browser cannot connect other computers.
+    browser(new_client(client), device(new_client(client)))
+    signed_in = new_client(client)
+    browser(signed_in, device(new_client(client)))
+    assert signed_in.post("/api/pairings/approve", json={"code": code}).status_code == 403
+
+    with connect(settings.database_url).begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE pairings SET created_at = created_at - interval '10 minutes', "
+                "expires_at = expires_at - interval '10 minutes'"
+            )
+        )
+    assert approve(code=code) == 404
+    assert computer.post("/api/pairings/claim").json() == {"status": "expired"}
+
+
+def test_guessing_codes_is_rate_limited(client: TestClient) -> None:
+    phone = device(client)
+    codes = [
+        client.post("/api/pairings/inspect", json={"code": "ABCD-EFGH"}, headers=phone).status_code
+        for _ in range(21)
+    ]
+    assert codes[:20] == [404] * 20 and codes[20] == 429
+
+
+def test_phone_lists_and_disconnects_computers(client: TestClient) -> None:
+    computer, phone_app = client, new_client(client)
+    phone = device(phone_app)
+    code = computer.post("/api/pairings", headers={"User-Agent": MAC_CHROME}).json()["code"]
+    phone_app.post("/api/pairings/approve", json={"code": code}, headers=phone)
+    computer.post("/api/pairings/claim")
+
+    listed = phone_app.get("/api/computers", headers=phone).json()
+    assert [item["browser"] for item in listed] == ["Chrome on macOS"]
+    other_phone = device(new_client(client))
+    gone = phone_app.delete(f"/api/computers/{listed[0]['id']}", headers=other_phone)
+    assert gone.status_code == 404  # another phone cannot disconnect it
+    gone = phone_app.delete(f"/api/computers/{listed[0]['id']}", headers=phone)
+    assert gone.status_code == 204
+    assert computer.get("/api/jobs").status_code == 401
+    assert phone_app.get("/api/computers", headers=phone).json() == []
+
+
+def test_sign_out_ends_the_browser_session(client: TestClient) -> None:
+    browser(client, device(new_client(client)))
+    assert client.get("/api/jobs").status_code == 200
+    assert client.delete("/api/session").status_code == 204
+    assert client.get("/api/jobs").status_code == 401
+    assert client.delete("/api/session").status_code == 204  # signing out twice is fine
+
+
+def test_codes_qr_texts_and_browsers_are_read_strictly() -> None:
+    from nvc.service import pairing
+
+    assert pairing.read_code(" kq7p-4xhm ") == "KQ7P4XHM"
+    assert pairing.read_code("KQ7P-4XH0") is None  # 0 and O are not in the alphabet
+    assert pairing.read_code("KQ7P4XHMX") is None
+    secret = "A" * 43
+    assert pairing.read_qr(f"nvcmaps://pair?s={secret}") == secret
+    assert pairing.read_qr(f"nvcmaps://pair?s={secret}&s={secret}") is None
+    assert pairing.read_qr(f"https://pair?s={secret}") is None
+    assert pairing.describe_browser("") == "A browser"
+    safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Safari/605.1"
+    assert pairing.describe_browser(safari) == "Safari on iOS"
+    assert pairing.show_code("KQ7P4XHM") == "KQ7P-4XHM"

@@ -7,6 +7,7 @@ config:
 erDiagram
     owners ||--o{ captures : "uploads"
     owners ||--o{ links : "is opened by"
+    owners |o--o{ pairings : "approves"
     links ||--o{ sessions : "opens"
     captures ||--|{ jobs : "is built by"
     job_statuses ||--o{ jobs : "status of"
@@ -22,14 +23,14 @@ erDiagram
 
     owners {
         uuid id PK
-        text kind "device | reference"
+        text kind "device | reference | guest"
         char64 key_hash UK "SHA-256 of device key"
         timestamptz created_at
     }
     links {
         char64 token_hash PK
         uuid owner_id FK
-        text kind "once | test"
+        text kind "once | test | pair | guest"
         timestamptz created_at
         timestamptz expires_at
         timestamptz used_at
@@ -40,6 +41,19 @@ erDiagram
         char64 link_hash FK
         timestamptz created_at
         timestamptz expires_at
+        bigint id UK "public number"
+        text browser
+    }
+    pairings {
+        uuid id PK
+        char64 browser_hash UK "cookie secret"
+        char64 scan_hash UK "QR code secret"
+        char64 code_hash UK "typed code"
+        text browser "Chrome on macOS"
+        timestamptz created_at
+        timestamptz expires_at "2 minutes"
+        uuid approved_by FK
+        timestamptz approved_at
     }
     captures {
         bigint id PK
@@ -140,7 +154,7 @@ erDiagram
     classDef build fill:#dcfce7,stroke:#15803d,color:#052e16
     classDef reference fill:#fef3c7,stroke:#b45309,color:#3b2203
     classDef personal fill:#fee2e2,stroke:#b91c1c,color:#450a0a
-    class owners,links,sessions access
+    class owners,links,sessions,pairings access
     class captures,jobs,job_metrics,job_warnings,job_checks,artifacts,job_events build
     class job_statuses,failure_reasons,quality_checks,artifact_kinds reference
     class erasure_requests personal

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 JobStatus = Literal["queued", "running", "success", "fail"]
 
@@ -34,7 +34,7 @@ class Job(BaseModel):
 
 
 class Session(BaseModel):
-    kind: Literal["device", "reference"]
+    kind: Literal["device", "reference", "guest"]
     can_upload: bool
 
 
@@ -42,8 +42,50 @@ class DeviceKey(BaseModel):
     device_key: str
 
 
-class LoginLink(BaseModel):
-    url: str
+class Pairing(BaseModel):
+    """What the login page shows: the QR code text and the code to type instead."""
+
+    qr: str
+    code: str
+    expires_at: datetime
+
+
+class PairingStatus(BaseModel):
+    status: Literal["pending", "expired", "connected"]
+
+
+class PairingKey(BaseModel):
+    """What the phone app read: the QR code text or the typed code (exactly one)."""
+
+    qr: str | None = Field(default=None, max_length=200)
+    code: str | None = Field(default=None, max_length=20)
+
+
+class PairingRequest(BaseModel):
+    """The computer that waits for approval, as the phone shows it before the user agrees."""
+
+    browser: str
+    requested_at: datetime
+
+
+class SampleCapture(BaseModel):
+    """A capture recorded with the phone app that a reviewer can build in their workspace."""
+
+    id: int
+    label: str
+    note: str | None = None
+    duration_sec: float | None = None
+    depth_frames: int
+    size_bytes: int
+    # The reviewer's job built from this sample, if they started one.
+    job_id: str | None = None
+
+
+class Computer(BaseModel):
+    id: int
+    browser: str | None = None
+    connected_at: datetime
+    expires_at: datetime
 
 
 class RedeemLink(BaseModel):

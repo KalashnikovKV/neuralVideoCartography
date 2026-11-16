@@ -43,6 +43,7 @@ PRIVILEGES = {
     "artifacts": (NONE, SIUD),
     "links": (NONE, SIUD),
     "sessions": (NONE, SIUD),
+    "pairings": (NONE, SIUD),
     "job_events": (S, S),
     "erasure_requests": (NONE, SIU),
     "v_job_status": (S, S),
@@ -51,7 +52,7 @@ PRIVILEGES = {
 }
 FUNCTIONS = {
     "delete_captures(bigint[])": (False, True),
-    "purge_expired(integer)": (False, True),
+    "purge_expired(integer, integer)": (False, True),
     "erase_job_data(bigint)": (False, True),
     "mask_email(text)": (True, True),
     "jobs_check_status()": (False, False),
@@ -234,6 +235,32 @@ def test_purge_keeps_recent_reference_and_unfinished_captures(database_url: str)
         f"packages/{old}/map.glb",
     ]
     assert left == [recent, reference, queued]
+
+
+def test_purge_removes_reviewer_workspaces_after_seven_days(database_url: str) -> None:
+    engine = engine_for(database_url)
+    with engine.begin() as conn:
+        old_guest = conn.execute(
+            text(
+                "INSERT INTO owners (kind, created_at) VALUES ('guest', now() - interval '8 days') "
+                "RETURNING id"
+            )
+        ).scalar_one()
+        new_guest = conn.execute(
+            text("INSERT INTO owners (kind) VALUES ('guest') RETURNING id")
+        ).scalar_one()
+        for owner, key in ((old_guest, "old"), (new_guest, "new")):
+            conn.execute(
+                text(
+                    "INSERT INTO captures (owner_id, sha256, size_bytes, depth_frames, "
+                    "storage_key) VALUES (:o, :s, 10, 1, :k)"
+                ),
+                {"o": owner, "s": db.token_hash(key), "k": f"captures/{key}.zip"},
+            )
+        removed = conn.execute(text("SELECT * FROM purge_expired(90)")).all()
+        left = conn.execute(text("SELECT id FROM owners WHERE kind = 'guest'")).scalars().all()
+    assert [row.file_key for row in removed] == ["captures/old.zip"]
+    assert left == [new_guest]
 
 
 def test_erasure_request_deletes_the_capture_once(database_url: str) -> None:

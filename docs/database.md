@@ -89,9 +89,10 @@ with personal data.
 
 | Group | Table | One row is |
 |-------|-------|------------|
-| Access | `owners` | A registered phone or the single reference owner |
-| | `links` | A browser sign-in link: one-time from a phone, or the reusable test link |
-| | `sessions` | A browser session opened by a link |
+| Access | `owners` | A registered phone, the owner of the sample captures, or a reviewer |
+| | `pairings` | A computer waiting to be connected by the phone app (QR code or typed code) |
+| | `links` | How a browser got access: connected computer, reviewer link, one-time team link |
+| | `sessions` | A browser session opened through a link |
 | Builds | `captures` | An uploaded capture bundle |
 | | `jobs` | One build of a capture |
 | | `job_metrics` | Measurements of a successful package |
@@ -140,8 +141,10 @@ has a meaning written in the dictionary below. `CHECK` constraints hold the busi
 - hashes are 64 lowercase hex characters, job numbers are `job_` and 12 hex characters;
 - a job has a failure reason exactly when it failed (`jobs_failure_iff_fail`), a finish time
   exactly when it is final, a start time when it is running;
-- a phone owner has a key and the reference owner has none; there is one reference owner and
-  one active test link (partial unique indexes);
+- a phone owner has a key, the reference owner and reviewers have none; there is one reference
+  owner and one active test link (partial unique indexes);
+- a pairing is approved by an owner exactly when it has an approval time, and only before it
+  expires;
 - a one-time link has an expiry, only a one-time link can be used, expiry is after issue;
 - collision triangles never exceed visual ones; coverage is between 0 and 1; sizes are positive;
 - an erasure request has a result exactly when it is done.
@@ -159,6 +162,7 @@ Data types follow the meaning: `uuid` for owners, `bigint` identity for internal
 | Success | Insert metrics, warnings, check results and file rows, set the status to `success`. A reader never sees a successful job without its files |
 | Over budget | Insert check results and set the status to `fail` with `over_budget` |
 | Purge, erasure | The function deletes rows and returns the file keys; the files are deleted after commit, so a failure can leave a stray file but never a row without its file |
+| Computer connected | The browser's request locks its pairing (`FOR UPDATE`); if approved, the pairing is deleted and a `pair` link and a session are inserted. A second request finds nothing, so the session is handed out once |
 
 **Triggers.** `jobs_check_status` allows only the job life cycle: a new job is `queued`;
 then `queued → running → success | fail`; `running → queued` when a worker stopped; and
@@ -185,7 +189,7 @@ Privilege matrix (S = SELECT, I = INSERT, U = UPDATE, D = DELETE, X = EXECUTE):
 | Object | app_read | app_write |
 |--------|----------|-----------|
 | `job_statuses`, `failure_reasons`, `quality_checks`, `artifact_kinds` | S | S |
-| `owners`, `captures`, `jobs`, `job_metrics`, `job_warnings`, `job_checks`, `artifacts`, `links`, `sessions` | — | SIUD |
+| `owners`, `captures`, `jobs`, `job_metrics`, `job_warnings`, `job_checks`, `artifacts`, `links`, `sessions`, `pairings` | — | SIUD |
 | `job_events` | S | S (written only by the trigger) |
 | `erasure_requests` | — | SIU (a log: no delete) |
 | `v_job_status`, `erasure_requests_masked` | S | S |
@@ -218,6 +222,9 @@ How it is kept true:
 | `job_events_job_idx (job_id, at)` | History of one job |
 | `links_owner_idx`, `sessions_link_idx` | Foreign keys: deleting an owner, replacing the test link ends its sessions |
 | `owners_single_reference`, `links_single_active_test` (unique, partial) | Rules: one reference owner, one active test link |
+| `pairings` unique `browser_hash`, `scan_hash`, `code_hash` | Finding a pairing by the browser cookie, the scanned QR code or the typed code; a code never matches two pairings |
+| `pairings_expires_idx` | Clearing expired pairings when a new one is made |
+| `pairings_approved_by_idx` | Foreign key: deleting an owner |
 | `erasure_requests_open_idx`, partial: not done | Open requests by date, to answer within 30 days |
 
 Primary keys and unique constraints have their own indexes. `artifacts.kind` has none: the
@@ -232,7 +239,7 @@ kinds table has eight rows and its rows are never deleted.
 | `jobs_check_status` | Trigger | Allows only the job life cycle (section 4) |
 | `jobs_log_status` | Trigger | Writes every status change to `job_events` |
 | `delete_captures(ids)` | Function | Deletes captures with everything that depends on them; returns object-store keys |
-| `purge_expired(days)` | Function | Retention: removes phone captures whose jobs were not opened for `days`; never reference captures or unfinished jobs |
+| `purge_expired(days, guest_days)` | Function | Retention: removes phone captures whose jobs were not opened for `days` and reviewer workspaces older than `guest_days` (7); never sample captures or unfinished phone jobs |
 | `erase_job_data(request)` | Function | Carries out an erasure request and marks it done; refuses to run twice |
 | `mask_email(email)` | Function | `kirill@example.com` → `k***@e***.com` |
 
@@ -253,6 +260,19 @@ nvc-service erasure-list         # masked e-mails, due dates and states
 masked by `mask_email`. `app_write` sees the full address because the team has to answer it.
 Captures and packages are deleted 90 days after the last opening (`nvc-service purge`).
 
+Connecting a computer needs no e-mail or account either. The login page shows a QR code and an
+8-character code; the phone app approves one of them; the browser that holds the third secret
+(an httpOnly cookie) gets the session. All three secrets are random, live two minutes and are
+stored only as SHA-256 hashes in `pairings`. The phone shows which browser asks (for example
+"Chrome on macOS", derived from the User-Agent header) before the user approves, and lists the
+connected computers with a way to disconnect each.
+
+Reviewers open the test link and get a workspace of their own (`owners.kind = 'guest'`). They
+pick one of the sample captures that the team recorded with the phone app (captures of the
+reference owner, with a `note` on what to expect); the service copies it into the workspace and
+builds it, so the reviewer goes through the whole flow without a phone. Nothing identifies the
+reviewer; the workspace is removed after 7 days.
+
 ## 9. Versioning
 
 - The schema is changed only by migrations in `db/migrations/versions`, kept in Git. Each
@@ -271,6 +291,8 @@ Captures and packages are deleted 90 days after the last opening (`nvc-service p
 | 0001 | Tables, keys, constraints, indexes, comments | 2026-11-11 |
 | 0002 | Grants for `app_read` and `app_write`, `v_job_status`, status triggers, retention functions | 2026-11-11 |
 | 0003 | `erasure_requests`, `mask_email`, the masked view, `erase_job_data` | 2026-11-11 |
+| 0004 | `pairings`: connecting a computer by QR code or typed code; public id and browser of sessions | 2026-11-15 |
+| 0005 | Reviewer workspaces (`guest` owners and links), retention of reviewer workspaces | 2026-11-15 |
 
 ## 10. Test data
 
@@ -335,7 +357,7 @@ applicable with the reason.
 | 4 | DDL script | ✅ | `db/schema.sql` (generated from the migrations, checked by a test) |
 | 5 | Modern relational DBMS | ✅ | PostgreSQL 17, section 1 |
 | 6 | Normalised to 3NF | ✅ | Section 3 |
-| 7 | Enough tables and different relationship types | ✅ | 15 tables; one-to-many, one-to-one, many-to-many (section 2) |
+| 7 | Enough tables and different relationship types | ✅ | 16 tables; one-to-many, one-to-one, many-to-many (section 2) |
 | 8 | Primary and foreign keys, constraints, meaningful types | ✅ | Sections 4 and 15 |
 | 9 | Structure created by scripts or migrations, kept in Git | ✅ | `db/migrations/versions/`, section 9 |
 | 10 | Enough test records, edge cases | ✅ | `db/seed/demo.sql`, section 10 |
@@ -443,20 +465,20 @@ Checks:
 
 ### Table `owners`
 
-Owner of captures: a registered phone or the single reference owner. No names, e-mails or accounts.
+Owner of captures: a registered phone, the single owner of the sample captures, or a reviewer. No names, e-mails or accounts.
 
 | Column | Type | Null | Keys | Default | Description |
 |--------|------|------|------|---------|-------------|
 | `id` | uuid | no | PK | gen_random_uuid() | Pseudonymous owner identifier. |
-| `kind` | text | no |  |  | device: a phone; reference: the owner of the reference captures shown by the test link. |
-| `key_hash` | character(64) | yes | UQ |  | SHA-256 of the device key (256 random bits); the key itself is never stored. Empty for the reference owner. |
+| `kind` | text | no |  |  | device: a phone; reference: the owner of the sample captures; guest: a reviewer who opened the test link (removed after 7 days). |
+| `key_hash` | character(64) | yes | UQ |  | SHA-256 of the device key (256 random bits); the key itself is never stored. Empty for the reference owner and for reviewers. |
 | `created_at` | timestamp with time zone | no |  | now() | When the phone registered. |
 
 Checks:
 
 - `CHECK (((kind = 'device'::text) = (key_hash IS NOT NULL)))`
 - `CHECK ((key_hash ~ '^[0-9a-f]{64}$'::text))`
-- `CHECK ((kind = ANY (ARRAY['device'::text, 'reference'::text])))`
+- `CHECK ((kind = ANY (ARRAY['device'::text, 'reference'::text, 'guest'::text])))`
 
 ### Table `captures`
 
@@ -475,12 +497,14 @@ An uploaded capture bundle (zip): video, camera poses, metadata and LiDAR depth 
 | `depth_frames` | integer | no |  |  | Number of LiDAR depth files in the bundle. |
 | `storage_key` | text | no | UQ |  | Key of the zip in the object store. |
 | `uploaded_at` | timestamp with time zone | no |  | now() | When the capture was received. |
+| `note` | text | yes |  |  | What a sample capture shows and what the reviewer should expect; empty for other captures. |
 
 Checks:
 
 - `CHECK ((depth_frames >= 0))`
 - `CHECK ((duration_sec > (0)::numeric))`
 - `CHECK (((char_length(label) >= 1) AND (char_length(label) <= 32)))`
+- `CHECK (((char_length(note) >= 1) AND (char_length(note) <= 200)))`
 - `CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text))`
 - `CHECK ((size_bytes > 0))`
 - `CHECK ((storage_key ~ '^captures/'::text))`
@@ -610,22 +634,22 @@ Checks:
 
 ### Table `links`
 
-Browser sign-in links: one-time links issued by a phone and the reusable test link.
+How a browser got access: one-time link of the service team, the reusable reviewer link, a computer connected by the phone app, or one reviewer workspace.
 
 | Column | Type | Null | Keys | Default | Description |
 |--------|------|------|------|---------|-------------|
 | `token_hash` | character(64) | no | PK |  | SHA-256 of the link token (256 random bits); the token itself is never stored. |
 | `owner_id` | uuid | no | FK → owners |  | Whose jobs the link opens. |
-| `kind` | text | no |  |  | once: works once, for 10 minutes; test: reusable, shows only the reference jobs. |
+| `kind` | text | no |  |  | once: one-time link for the service team; test: reusable reviewer link; pair: a computer connected by the phone app; guest: the session of one reviewer. |
 | `created_at` | timestamp with time zone | no |  | now() | When the link was issued. |
-| `expires_at` | timestamp with time zone | yes |  |  | End of a one-time link; empty for the test link. |
+| `expires_at` | timestamp with time zone | yes |  |  | End of a one-time link; empty for the other kinds. |
 | `used_at` | timestamp with time zone | yes |  |  | When a one-time link was used. |
 | `revoked_at` | timestamp with time zone | yes |  |  | When the test link was replaced by a new one. |
 
 Checks:
 
 - `CHECK ((expires_at > created_at))`
-- `CHECK ((kind = ANY (ARRAY['once'::text, 'test'::text])))`
+- `CHECK ((kind = ANY (ARRAY['once'::text, 'test'::text, 'pair'::text, 'guest'::text])))`
 - `CHECK (((kind = 'once'::text) = (expires_at IS NOT NULL)))`
 - `CHECK (((used_at IS NULL) OR (kind = 'once'::text)))`
 - `CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))`
@@ -640,9 +664,12 @@ Browser sessions opened by a link; the owner is the owner of the link.
 | `link_hash` | character(64) | no | FK → links |  | The link that opened the session; replacing the test link ends its sessions. |
 | `created_at` | timestamp with time zone | no |  | now() | When the session was opened. |
 | `expires_at` | timestamp with time zone | no |  |  | End of the session, 7 days after opening. |
+| `id` | bigint | no | UQ | identity | Public number of the session, so the phone app can list and disconnect computers without seeing the cookie hash. |
+| `browser` | text | yes |  |  | Browser and system of the connected computer; empty for sessions opened by a link. |
 
 Checks:
 
+- `CHECK (((char_length(browser) >= 1) AND (char_length(browser) <= 80)))`
 - `CHECK ((expires_at > created_at))`
 - `CHECK ((token_hash ~ '^[0-9a-f]{64}$'::text))`
 
@@ -666,6 +693,32 @@ Checks:
 - `CHECK (((done_at IS NULL) = (captures_deleted IS NULL)))`
 - `CHECK (((char_length(email) <= 254) AND (email ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'::text)))`
 - `CHECK ((job_id ~ '^job_[0-9a-f]{12}$'::text))`
+
+### Table `pairings`
+
+A computer waiting to be connected to a phone; deleted when the browser signs in or soon after it expires.
+
+| Column | Type | Null | Keys | Default | Description |
+|--------|------|------|------|---------|-------------|
+| `id` | uuid | no | PK | gen_random_uuid() | Surrogate key. |
+| `browser_hash` | character(64) | no | UQ |  | SHA-256 of the secret in the httpOnly cookie of the browser that asked; only that browser can take the session. |
+| `scan_hash` | character(64) | no | UQ |  | SHA-256 of the secret inside the QR code on the login page. |
+| `code_hash` | character(64) | no | UQ |  | SHA-256 of the 8-character code shown under the QR code, for typing into the app instead of scanning. |
+| `browser` | text | no |  |  | Browser and system of the computer, e.g. Chrome on macOS, shown on the phone before approval. |
+| `created_at` | timestamp with time zone | no |  | now() | When the login page asked. |
+| `expires_at` | timestamp with time zone | no |  |  | Two minutes later the QR code and the code stop working. |
+| `approved_by` | uuid | yes | FK → owners |  | The phone owner who approved; empty while waiting. |
+| `approved_at` | timestamp with time zone | yes |  |  | When the phone approved. |
+
+Checks:
+
+- `CHECK (((approved_by IS NULL) = (approved_at IS NULL)))`
+- `CHECK ((approved_at <= expires_at))`
+- `CHECK (((char_length(browser) >= 1) AND (char_length(browser) <= 80)))`
+- `CHECK ((browser_hash ~ '^[0-9a-f]{64}$'::text))`
+- `CHECK ((code_hash ~ '^[0-9a-f]{64}$'::text))`
+- `CHECK ((expires_at > created_at))`
+- `CHECK ((scan_hash ~ '^[0-9a-f]{64}$'::text))`
 
 ### View `v_job_status`
 

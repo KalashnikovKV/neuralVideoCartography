@@ -18,17 +18,22 @@ Docs: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md)
 
 `nvc.service` wraps the pipeline in a job service for the phone and the browser client
 ([nvc-walk](../nvc-walk)): upload a capture bundle (zip), queue, build, report, walk, download.
-No accounts: the phone registers a device key (`POST /api/devices`) and issues one-time browser
-links (`POST /api/links`, single use, 10 min); the reusable test link shows only the reference jobs.
-OpenAPI: `/api/docs`.
+No accounts: the phone registers a device key (`POST /api/devices`, kept in the iOS Keychain)
+and uploads captures with it. A computer signs in with the phone: the login page shows a QR code
+and an 8-character code (`POST /api/pairings`, valid 2 minutes); the phone scans or types it, sees
+which browser asks and approves (`/api/pairings/inspect`, `/approve`); only the browser that holds
+the pairing cookie then gets a session (`/api/pairings/claim`). The phone lists and disconnects
+computers (`/api/computers`). Reviewers open the test link `/t/{token}`: each gets a private
+workspace, picks one of the sample captures recorded with the phone app and builds it
+(`/api/samples`); workspaces are removed after 7 days. OpenAPI: `/api/docs`.
 
 ```bash
 cp .env.example .env                              # once: four database passwords (git ignores .env)
 docker compose up --build                         # Postgres → migrations → API + worker + web client (../nvc-walk) → http://localhost:8000
-docker compose exec api nvc-service login-link    # one-time browser link for a new device
-docker compose exec api nvc-service test-link     # issue / replace the test link
-docker compose exec api nvc-service add-reference /data/S1.zip --label S1
-docker compose exec api nvc-service purge         # delete captures not opened for 90 days
+docker compose exec api nvc-service test-link     # issue / replace the reviewer link (ends open reviewer sessions)
+docker compose exec api nvc-service add-reference /data/S1.zip --label "S1 · Pillow on a sofa" --note "What the reviewer should expect"
+docker compose exec api nvc-service login-link    # one-time browser link for the service team
+docker compose exec api nvc-service purge         # captures not opened for 90 days, reviewer workspaces after 7
 ```
 
 API and worker share one image (`Dockerfile`) and run as separate containers; the browser client

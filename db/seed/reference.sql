@@ -1,24 +1,25 @@
 -- Reference data (fixed lists). `nvc-service migrate` runs this file after the migrations;
 -- it can run any number of times: existing rows are updated, nothing is duplicated.
--- Rejection messages are the texts the phone and the browser show; keep them in one phrase.
+-- Rejection messages are the texts the phone and the browser show: what went wrong, then what
+-- to do; at most 120 characters.
 
 INSERT INTO job_statuses (code, title, is_final) VALUES
-    ('queued',  'В очереди',  false),
-    ('running', 'Собирается', false),
-    ('success', 'Готово',     true),
-    ('fail',    'Отказ',      true)
+    ('queued',  'Queued',   false),
+    ('running', 'Building', false),
+    ('success', 'Ready',    true),
+    ('fail',    'Failed',   true)
 ON CONFLICT (code) DO UPDATE SET title = EXCLUDED.title, is_final = EXCLUDED.is_final;
 
 INSERT INTO failure_reasons (code, message, fault) VALUES
-    ('no_poses',      'В съёмке нет поз камеры: пересними участок.',                            'capture'),
-    ('bad_poses',     'Позы камеры повреждены или не совпадают с видео: пересними участок.',     'capture'),
-    ('bad_depth',     'Кадры глубины LiDAR повреждены или не совпадают с видео.',                'capture'),
-    ('no_zone',       'Зона 80×80 см не найдена в съёмке: обойди участок ещё раз.',              'capture'),
-    ('no_surface',    'Не удалось восстановить поверхность: пересними участок медленнее.',       'capture'),
-    ('timeout',       'Сборка не уложилась в отведённое время: пересними участок короче.',       'capture'),
-    ('not_walkable',  'Съёмка не дала проходимой поверхности: пересними участок.',               'capture'),
-    ('over_budget',   'Карта не уложилась в игровой бюджет, пакет не выдан.',                    'capture'),
-    ('service_error', 'Сборка прервалась из-за ошибки сервиса. Отправь съёмку ещё раз позже.',   'service')
+    ('no_poses',       'The capture has no camera poses. Scan the place again.',                                'capture'),
+    ('bad_poses',      'The camera poses are damaged or do not match the video. Scan the place again.',         'capture'),
+    ('bad_depth',      'The LiDAR depth frames are damaged or do not match the video. Scan the place again.',   'capture'),
+    ('no_zone',        'The 80 × 80 cm zone was not found. Walk a full circle around the zone and scan again.', 'capture'),
+    ('no_surface',     'The surface could not be rebuilt. Scan the place again, moving more slowly.',           'capture'),
+    ('timeout',        'The build took too long. Scan the place again with a shorter recording.',               'capture'),
+    ('not_walkable',   'The capture did not give a surface a character can walk on. Scan the place again.',     'capture'),
+    ('over_budget',    'The map is too detailed for a game, so no package was made. Scan the place again.',     'capture'),
+    ('service_error',  'The build stopped because of a service error. Send the same capture again later.',      'service')
 ON CONFLICT (code) DO UPDATE SET message = EXCLUDED.message, fault = EXCLUDED.fault;
 
 INSERT INTO artifact_kinds (name, media_type, in_package, description) VALUES
