@@ -72,9 +72,9 @@ https://nvc-maps.polandcentral.cloudapp.azure.com — Ubuntu 24.04 on a Standard
 (2 vCPU, 4 GB, 2 GB swap) in Poland Central, Azure for Students credit. Caddy terminates HTTPS
 (Let's Encrypt) in front of the web client (`deploy/azure/compose.azure.yaml`); only ports 80
 and 443 are open, SSH only from the owner's address. The server's passwords are generated on
-the server in `/opt/nvc-maps/.env` on the first deploy and never leave it; only the Grafana
-password is taken from the local `.env` (`GRAFANA_ADMIN_PASSWORD`), so Grafana opens with the
-same `admin` login locally and through `server.sh tunnel`.
+the server in `/opt/nvc-maps/.env` on the first deploy and never leave it. The server's
+Grafana password is your own: put `SERVER_GRAFANA_PASSWORD=...` in the local `.env`, and the
+next deploy sets it (login `admin`, through `server.sh tunnel`).
 
 ## UX design
 

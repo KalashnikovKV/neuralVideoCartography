@@ -13,8 +13,8 @@
 # Needs the Azure CLI signed in (az login) and the key ~/.ssh/nvc_maps_azure. Only committed
 # code is shipped (git archive of HEAD of this repository and of ../nvc-walk): what runs on
 # the server is always a commit. The server's secrets live in /opt/nvc-maps/.env, created on
-# the first deploy; only the Grafana password is the one of the local .env
-# (GRAFANA_ADMIN_PASSWORD), so the same login works here and on the server.
+# the first deploy; the server's Grafana password is the one you put in the local .env as
+# SERVER_GRAFANA_PASSWORD.
 set -euo pipefail
 
 RESOURCE_GROUP=rg-nvc-maps
@@ -110,14 +110,14 @@ ensure_secrets() {
   } > $REMOTE/.env && echo 'secrets created in $REMOTE/.env')"
 }
 
-# The Grafana password of the local .env, written into the server's .env through stdin, so it
-# never appears on a command line.
+# SERVER_GRAFANA_PASSWORD of the local .env becomes the server's Grafana password, written
+# into the server's .env through stdin, so it never appears on a command line.
 sync_grafana_password() {
   local password
-  password=$(grep -E '^GRAFANA_ADMIN_PASSWORD=' "$REPO/.env" | cut -d= -f2-)
+  password=$(grep -E '^SERVER_GRAFANA_PASSWORD=' "$REPO/.env" | cut -d= -f2- || true)
   if [ -z "$password" ]; then
-    echo "set GRAFANA_ADMIN_PASSWORD in $REPO/.env" >&2
-    return 1
+    echo "SERVER_GRAFANA_PASSWORD is not set in $REPO/.env: the server keeps its Grafana password"
+    return 0
   fi
   printf '%s\n' "$password" | on_server "umask 077 && read -r value \
     && { grep -v '^GRAFANA_ADMIN_PASSWORD=' $REMOTE/.env; echo \"GRAFANA_ADMIN_PASSWORD=\$value\"; } \
@@ -153,7 +153,7 @@ deploy() {
 
 tunnel() {
   allow_my_address
-  echo "Grafana http://localhost:3000 (admin, GRAFANA_ADMIN_PASSWORD of the local .env)"
+  echo "Grafana http://localhost:3000 (admin, SERVER_GRAFANA_PASSWORD of the local .env)"
   echo "Prometheus :9090 · Alertmanager :9093 · RabbitMQ :15672"
   echo "(Ctrl+C closes the tunnel)"
   ssh -i "$SSH_KEY" -N -L 3000:localhost:3000 -L 9090:localhost:9090 -L 9093:localhost:9093 \
