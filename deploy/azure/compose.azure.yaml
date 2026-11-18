@@ -1,0 +1,42 @@
+# The Azure server, on top of compose.yaml (deploy/azure/server.sh deploy):
+#   docker compose -f compose.yaml -f deploy/azure/compose.azure.yaml --env-file /opt/nvc-maps/.env up -d
+# - HTTPS at the edge: Caddy on 80 and 443, the only ports open to the internet. The web client
+#   is no longer published; the consoles stay on the server's localhost (server.sh tunnel).
+# - Every service restarts on its own after the server is switched on again.
+# - The containers share one fixed subnet, so nginx can trust the client address that Caddy
+#   forwards (NVC_TRUSTED_PROXY) and the rate limits see real clients, not Caddy.
+
+services:
+  caddy:
+    image: caddy:2.11-alpine
+    environment:
+      NVC_DOMAIN: ${NVC_DOMAIN:?set NVC_DOMAIN in the server's .env}
+    volumes:
+      - ./deploy/azure/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - web
+    restart: unless-stopped
+
+  web:
+    ports: !reset []
+    environment:
+      NVC_TRUSTED_PROXY: 172.31.250.0/24
+    restart: unless-stopped
+
+  db:
+    restart: unless-stopped
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
+
+volumes:
+  caddy-data:
+  caddy-config:

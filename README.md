@@ -56,6 +56,24 @@ For client work, `npm run dev` in `../nvc-walk` proxies `/api`, `/auth`, `/t/` t
 Storage is `LocalStore` on a volume; Supabase Storage replaces it later with a store of the
 same methods, and a hosted PostgreSQL takes the same migrations via `NVC_DATABASE_URL`.
 
+## Azure server
+
+The public server is switched on only when something has to be shown or checked there; the
+work itself is done and tested on the local stack. `deploy/azure/server.sh` drives it:
+
+```bash
+deploy/azure/server.sh deploy   # switch on, ship the committed code, rebuild, check https
+deploy/azure/server.sh status   # running or not, and the address
+deploy/azure/server.sh tunnel   # Grafana, Prometheus, Alertmanager, RabbitMQ on localhost
+deploy/azure/server.sh stop     # switch off: compute is no longer billed
+```
+
+https://nvc-maps.polandcentral.cloudapp.azure.com — Ubuntu 24.04 on a Standard_B2als_v2
+(2 vCPU, 4 GB, 2 GB swap) in Poland Central, Azure for Students credit. Caddy terminates HTTPS
+(Let's Encrypt) in front of the web client (`deploy/azure/compose.azure.yaml`); only ports 80
+and 443 are open, SSH only from the owner's address. The server's passwords are generated on
+the server in `/opt/nvc-maps/.env` on the first deploy and never leave it.
+
 ## UX design
 
 The UX specification of the capture app and the web client — research and personas, scenarios,

@@ -1,0 +1,6 @@
+# HTTPS at the edge of the Azure server: Caddy gets and renews the Let's Encrypt certificate
+# for the server's name and hands every request to the web client's nginx.
+{$NVC_DOMAIN} {
+	encode gzip
+	reverse_proxy web:8080
+}
