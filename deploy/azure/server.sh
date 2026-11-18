@@ -13,8 +13,8 @@
 # Needs the Azure CLI signed in (az login) and the key ~/.ssh/nvc_maps_azure. Only committed
 # code is shipped (git archive of HEAD of this repository and of ../nvc-walk): what runs on
 # the server is always a commit. The server's secrets live in /opt/nvc-maps/.env, created on
-# the first deploy; the server's Grafana password is the one you put in the local .env as
-# SERVER_GRAFANA_PASSWORD.
+# the first deploy; the Grafana password is GRAFANA_ADMIN_PASSWORD of the local .env, the same
+# as for the Grafana of the local stack.
 set -euo pipefail
 
 RESOURCE_GROUP=rg-nvc-maps
@@ -110,13 +110,13 @@ ensure_secrets() {
   } > $REMOTE/.env && echo 'secrets created in $REMOTE/.env')"
 }
 
-# SERVER_GRAFANA_PASSWORD of the local .env becomes the server's Grafana password, written
-# into the server's .env through stdin, so it never appears on a command line.
+# GRAFANA_ADMIN_PASSWORD of the local .env goes into the server's .env through stdin, so it
+# never appears on a command line.
 sync_grafana_password() {
   local password
-  password=$(grep -E '^SERVER_GRAFANA_PASSWORD=' "$REPO/.env" | cut -d= -f2- || true)
+  password=$(grep -E '^GRAFANA_ADMIN_PASSWORD=' "$REPO/.env" | cut -d= -f2- || true)
   if [ -z "$password" ]; then
-    echo "SERVER_GRAFANA_PASSWORD is not set in $REPO/.env: the server keeps its Grafana password"
+    echo "GRAFANA_ADMIN_PASSWORD is not set in $REPO/.env: the server keeps its Grafana password"
     return 0
   fi
   printf '%s\n' "$password" | on_server "umask 077 && read -r value \
@@ -137,9 +137,6 @@ deploy() {
   echo "building and starting (the first time takes several minutes)…"
   on_server "cd $REMOTE/neuralVideoCartography && $COMPOSE up -d --build --remove-orphans \
     && docker image prune -f >/dev/null"
-  # Grafana keeps the password of its first start; this makes it the one of the .env again.
-  on_server "cd $REMOTE/neuralVideoCartography && $COMPOSE exec -T grafana \
-    sh -c 'grafana cli admin reset-admin-password \"\$GF_SECURITY_ADMIN_PASSWORD\"' >/dev/null"
   for _ in $(seq 1 60); do
     if curl -fsS -o /dev/null "https://$HOST/api/health"; then
       echo "deployed neuralVideoCartography ${service} and nvc-walk ${web}: https://${HOST}"
@@ -153,7 +150,7 @@ deploy() {
 
 tunnel() {
   allow_my_address
-  echo "Grafana http://localhost:3000 (admin, SERVER_GRAFANA_PASSWORD of the local .env)"
+  echo "Grafana http://localhost:3000 (admin, GRAFANA_ADMIN_PASSWORD of the local .env)"
   echo "Prometheus :9090 · Alertmanager :9093 · RabbitMQ :15672"
   echo "(Ctrl+C closes the tunnel)"
   ssh -i "$SSH_KEY" -N -L 3000:localhost:3000 -L 9090:localhost:9090 -L 9093:localhost:9093 \
