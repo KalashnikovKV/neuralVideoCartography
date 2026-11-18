@@ -14,7 +14,7 @@ ruff check src tests && ruff format src tests
 nvc build <video.mp4> --poses poses.json --metadata metadata.json
 nvc validate nvc-results/<run>
 docker compose up --build          # Postgres + migrate + API + worker + web client from ../nvc-walk (needs .env)
-docker compose --profile test up -d db-test   # then NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres pytest
+docker compose --profile test up -d db-test redis-test rabbitmq-test   # then NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres NVC_TEST_REDIS_URL=redis://127.0.0.1:56379/0 NVC_TEST_RABBITMQ_URL=amqp://test:test@127.0.0.1:55672/%2F pytest
 nvc-service schema-sql > db/schema.sql        # after changing a migration
 ```
 
@@ -23,7 +23,7 @@ nvc-service schema-sql > db/schema.sql        # after changing a migration
 - `src/nvc/pipeline.py`, `cli.py`, `quality.py` — entry points and quality budgets
 - `src/nvc/ingest/` video, frames, metadata, depth bundle · `reconstruct/` poses, depth, fusion, TSDF, zone crop, meshing
 - `src/nvc/simplify/` visual + collision budgets · `export/` package writer · `types/` pydantic config/report/artifact
-- `src/nvc/service/` — FastAPI job service, build worker, `nvc-service` CLI (migrate, links, references, purge, erasure)
+- `src/nvc/service/` — job service in layers: `api/` (FastAPI routes) → `domain/` (rules, no HTTP/SQL) → `repositories/` (all queries, ORM entities in `models.py` mapped onto `db.py` tables); build worker, `nvc-service` CLI (migrate, links, references, purge, erasure); JSON logs in `logs.py`; build queue in RabbitMQ (`queue.py`), cache and shared rate limits in Redis (`cache.py`), Prometheus metrics (`metrics.py`), monitoring config in `deploy/monitoring/`
 - `db/` — Alembic migrations (plain SQL in `UPGRADE`/`DOWNGRADE`), roles init, reference and demo seeds; `docs/database.md` describes the schema
 - `schemas/*.json` — poses / metadata / manifest / report contracts
 - `docs/` — architecture and implementation notes

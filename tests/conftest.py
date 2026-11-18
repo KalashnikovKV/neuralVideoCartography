@@ -183,3 +183,55 @@ def database_url(postgres: Postgres) -> str:
         conn.exec_driver_sql(f"TRUNCATE {DATA_TABLES} RESTART IDENTITY CASCADE")
     engine.dispose()
     return postgres.app
+
+
+def _service_url(variable: str, start: str) -> str:
+    """URL of a disposable test service; skipped locally without it, an error in CI."""
+    url = os.environ.get(variable)
+    if not url:
+        if os.environ.get("CI"):
+            pytest.fail(f"{variable} is not set in CI")
+        pytest.skip(f"{start}, then set {variable}")
+    return url
+
+
+@pytest.fixture(scope="session")
+def redis_url() -> str:
+    return _service_url(
+        "NVC_TEST_REDIS_URL",
+        "Redis tests: docker compose --profile test up -d redis-test (redis://127.0.0.1:56379/0)",
+    )
+
+
+@pytest.fixture(scope="session")
+def rabbitmq_url() -> str:
+    return _service_url(
+        "NVC_TEST_RABBITMQ_URL",
+        "RabbitMQ tests: docker compose --profile test up -d rabbitmq-test "
+        "(amqp://test:test@127.0.0.1:55672/%2F)",
+    )
+
+
+@pytest.fixture()
+def settings(tmp_path: Path, database_url: str):  # noqa: ANN201 - Settings, imported lazily
+    """Service settings on the test database, without a broker or a cache."""
+    from nvc.service.settings import Settings
+
+    return Settings(
+        database_url=database_url,
+        storage_dir=tmp_path / "storage",
+        public_url="http://test",
+        web_dir=None,
+        secure_cookies=False,
+    )
+
+
+@pytest.fixture()
+def client(settings):  # noqa: ANN001, ANN201 - Settings and TestClient, imported lazily
+    """A client of the API on those settings."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from nvc.service.api import create_app
+
+    return TestClient(create_app(settings), follow_redirects=False)

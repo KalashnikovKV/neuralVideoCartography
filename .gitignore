@@ -28,3 +28,7 @@ var/
 # UX specification: only the PDF is kept in git; its sources stay local
 docs/ux/*
 !docs/ux/NVC-Maps-UX-Specification.pdf
+
+# Coverage data of `pytest --cov`
+.coverage
+htmlcov/

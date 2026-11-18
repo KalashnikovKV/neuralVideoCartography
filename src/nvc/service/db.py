@@ -51,7 +51,14 @@ FAULT_SERVICE = "service"
 metadata = MetaData()
 
 
-def _at(name: str, nullable: bool = False) -> Column:
+# A column the database fills when an insert leaves it out (DEFAULT in the migrations): the
+# ORM then leaves it out too instead of sending NULL.
+DB_DEFAULT = FetchedValue()
+
+
+def _at(name: str, nullable: bool = False, *, defaulted: bool = False) -> Column:
+    if defaulted:
+        return Column(name, DateTime(timezone=True), nullable=nullable, server_default=DB_DEFAULT)
     return Column(name, DateTime(timezone=True), nullable=nullable)
 
 
@@ -94,7 +101,7 @@ owners = Table(
     Column("id", Uuid(as_uuid=False), primary_key=True),
     Column("kind", Text, nullable=False),
     Column("key_hash", CHAR(64)),
-    _at("created_at"),
+    _at("created_at", defaulted=True),
 )
 
 captures = Table(
@@ -110,7 +117,7 @@ captures = Table(
     Column("video_height", Integer),
     Column("depth_frames", Integer, nullable=False),
     Column("storage_key", Text, nullable=False),
-    _at("uploaded_at"),
+    _at("uploaded_at", defaulted=True),
     Column("note", Text),
 )
 
@@ -119,15 +126,21 @@ jobs = Table(
     metadata,
     Column("id", Text, primary_key=True),
     Column("capture_id", BigInteger, ForeignKey("captures.id"), nullable=False),
-    Column("status", Text, ForeignKey("job_statuses.code"), nullable=False),
+    Column(
+        "status",
+        Text,
+        ForeignKey("job_statuses.code"),
+        nullable=False,
+        server_default=DB_DEFAULT,
+    ),
     Column("failure_code", Text, ForeignKey("failure_reasons.code")),
     Column("detail", Text),
     Column("method", Text),
-    Column("attempts", SmallInteger, nullable=False),
-    _at("created_at"),
+    Column("attempts", SmallInteger, nullable=False, server_default=DB_DEFAULT),
+    _at("created_at", defaulted=True),
     _at("started_at", nullable=True),
     _at("finished_at", nullable=True),
-    _at("last_opened_at"),
+    _at("last_opened_at", defaulted=True),
 )
 
 job_metrics = Table(
@@ -170,7 +183,7 @@ artifacts = Table(
     Column("storage_key", Text, nullable=False),
     Column("size_bytes", BigInteger, nullable=False),
     Column("sha256", CHAR(64), nullable=False),
-    _at("created_at"),
+    _at("created_at", defaulted=True),
 )
 
 job_events = Table(
@@ -190,7 +203,7 @@ links = Table(
     Column("token_hash", CHAR(64), primary_key=True),
     Column("owner_id", Uuid(as_uuid=False), ForeignKey("owners.id"), nullable=False),
     Column("kind", Text, nullable=False),
-    _at("created_at"),
+    _at("created_at", defaulted=True),
     _at("expires_at", nullable=True),
     _at("used_at", nullable=True),
     _at("revoked_at", nullable=True),
@@ -201,7 +214,7 @@ sessions = Table(
     metadata,
     Column("token_hash", CHAR(64), primary_key=True),
     Column("link_hash", CHAR(64), ForeignKey("links.token_hash"), nullable=False),
-    _at("created_at"),
+    _at("created_at", defaulted=True),
     _at("expires_at"),
     Column("id", BigInteger, Identity(always=True), unique=True),
     Column("browser", Text),
@@ -215,7 +228,7 @@ pairings = Table(
     Column("scan_hash", CHAR(64), nullable=False),
     Column("code_hash", CHAR(64), nullable=False),
     Column("browser", Text, nullable=False),
-    _at("created_at"),
+    _at("created_at", defaulted=True),
     _at("expires_at"),
     Column("approved_by", Uuid(as_uuid=False), ForeignKey("owners.id")),
     _at("approved_at", nullable=True),
@@ -227,7 +240,7 @@ erasure_requests = Table(
     Column("id", BigInteger, Identity(always=True), primary_key=True),
     Column("email", Text, nullable=False),
     Column("job_id", Text, nullable=False),
-    _at("received_at"),
+    _at("received_at", defaulted=True),
     _at("done_at", nullable=True),
     Column("captures_deleted", Integer),
 )

@@ -1,0 +1,341 @@
+# Criterion: Back-end
+
+The job service of NVC Maps. A phone sends a capture of a place (video, camera poses, LiDAR
+depth); the service queues it, a worker builds a game map package from it, and the phone and a
+signed-in computer read the result. The pipeline that turns a capture into a map is the rest of
+this repository (`src/nvc/`); this document is about the service around it (`src/nvc/service/`).
+
+## Architecture Decision Record
+
+### Status
+
+**Status:** Accepted
+
+**Date:** 2026-11-18
+
+### Context
+
+A build takes seconds to minutes of CPU and up to 6 GB of memory, and it decodes a video that a
+stranger uploaded. Users have no accounts: a phone is the only identity, and a computer signs in
+by being approved on that phone. So the service has to:
+
+- accept uploads of up to 400 MB and answer at once, while the build runs elsewhere;
+- keep a build from taking the API down, and a malicious video from reaching the database;
+- know who is calling without passwords, and never show one owner's maps to another;
+- keep personal data only as long as it promised (90 days, reviewer workspaces 7 days).
+
+### Decision
+
+A FastAPI service in three layers with PostgreSQL behind SQLAlchemy 2.0 ORM, and a separate
+worker process that takes jobs from RabbitMQ and runs each build in a child process with a time
+and memory limit. Redis caches what is polled every few seconds and holds the rate limits that
+all API processes share. Prometheus collects the metrics of the API, the worker and the broker,
+Grafana shows them, Alertmanager sends alerts to Telegram. Every part is its own container
+(`compose.yaml`).
+
+### Alternatives Considered
+
+| Alternative                          | Pros                                       | Cons                                                                        | Why Not Chosen                                                            |
+| ------------------------------------ | ------------------------------------------ | --------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Django + Django REST framework       | Admin panel, ORM and auth out of the box   | Accounts and admin are not needed; heavier; no typed OpenAPI by default      | No users and no admin panel by design; FastAPI types the API from code   |
+| Builds inside the API process        | One process, simplest                      | A crash or a 6 GB build takes the API down; a slow build blocks requests     | Builds are isolated in a worker and a child process                        |
+| Queue table in PostgreSQL            | No extra service; one transaction          | The worker polls; a dead worker's job waits for a timeout to be found        | RabbitMQ pushes jobs and gives a dead worker's job back at once          |
+| Celery on top of RabbitMQ            | Retries, scheduling, task routing          | A framework for one queue with one kind of task; its own worker model        | Plain `pika` with prefetch 1 and manual ack covers the one queue         |
+| Kafka for the queue                  | Replayable log, very high throughput       | A log, not a work queue: no per-message ack, heavy to run                    | A few builds an hour need a work queue, not a log                         |
+| SQLAlchemy Core only                 | Close to SQL, no identity map              | Queries spread over routes; no entities to name the domain                   | ORM entities plus repositories keep every query in one layer             |
+| Passwords and e-mail accounts        | Familiar                                   | Personal data, password storage, e-mail delivery, account recovery          | The phone is the key: device key, QR pairing, no password anywhere        |
+
+### Consequences
+
+**Positive:**
+
+- The API stays responsive during builds; a build that crashes or runs out of memory fails its
+  job, not the service. The child process gets no database settings.
+- Routes contain no SQL and no rules: a rule changes in `domain/`, a query in `repositories/`.
+- The OpenAPI document is generated from the code; the browser client generates its types from it.
+- Tests run against a real PostgreSQL with the real roles, triggers and views (214 tests,
+  80 % coverage).
+
+**Negative:**
+
+- One worker builds one job at a time; more throughput needs more worker containers (they
+  share the queue as competing consumers).
+- Three more services to run (RabbitMQ, Redis, the monitoring trio); the service still works
+  when Redis is down, only slower.
+
+**Neutral:**
+
+- The schema is owned by SQL migrations, not by the ORM: the entities are mapped onto table
+  definitions that a test compares with the migrated database.
+
+## Implementation Details
+
+### Project Structure
+
+```text
+src/nvc/service/
+├── api/                    presentation: HTTP in, HTTP out
+│   ├── __init__.py         create_app: the composition root, middleware, routers
+│   ├── context.py          AppContext (services), caller (who is calling), rate limits, cookies
+│   ├── errors.py           domain errors → status codes, in one table
+│   └── routes/             devices, pairings, auth, jobs, samples, web — one module per resource
+├── domain/                 business rules: no HTTP, no SQL
+│   ├── access.py           device keys, links, sessions, reviewer workspaces, Caller
+│   ├── pairing.py          connecting a computer: QR code or typed code, approved on the phone
+│   ├── jobs.py             JobService: uploads, the cap of active builds, samples, package files
+│   ├── retention.py        what the retention purge and erasure requests delete
+│   └── errors.py           Invalid, NotSignedIn, NotAllowed, NotFound, NotReady, Gone, TooLarge, TooMany
+├── repositories/           data access: every query of the service
+│   ├── owners.py, links.py, pairings.py, jobs.py, erasure.py, retention.py
+│   └── __init__.py         units_of_work(engine): ORM sessions, one transaction per unit
+├── models.py               ORM entities mapped onto the tables of db.py
+├── db.py                   table definitions, engine, ids and token hashing
+├── worker.py, build_job.py the build worker and the child process of one build
+├── queue.py                the build queue in RabbitMQ: publisher and the worker's consumer
+├── cache.py                Redis cache: device keys, job lists (versioned), fallback to the database
+├── metrics.py              Prometheus metrics of the API and the worker
+├── security.py             body limits, Origin check, security headers, rate limiters (memory, Redis)
+├── logs.py                 JSON logs, request ids, request metrics, the JSON 500 for unexpected errors
+├── bundle.py, capture_frame.py, storage.py, settings.py, migrate.py, schemas.py
+└── cli.py                  nvc-service: api, worker, migrate, links, references, purge, erasure
+db/                         migrations (plain SQL), roles, seed data — see docs/database.md
+deploy/monitoring/          Prometheus scrape config and alert rules (with unit tests),
+                            Alertmanager → Telegram, Grafana datasource and dashboard
+```
+
+### Architecture
+
+Layers depend only downwards:
+
+```mermaid
+flowchart LR
+  routes["api/routes"] --> domain["domain"] --> repositories["repositories"] --> models["models + db"]
+  routes -. "errors.py maps" .-> errors["domain/errors"]
+  worker["worker / cli"] --> domain
+  worker --> repositories
+```
+
+The system at run time:
+
+```mermaid
+flowchart TB
+  phone["Phone app"] -->|"HTTPS, device key"| nginx["nginx (nvc-walk image)"]
+  browser["Browser client"] -->|"HTTPS, session cookie"| nginx
+  nginx -->|"/api, /t/ + X-Request-ID"| api["API (FastAPI, uvicorn)"]
+  api --> pg[("PostgreSQL 17")]
+  api --> store[("Object store volume")]
+  api -->|"device keys, job lists, rate limits"| redis[("Redis")]
+  api -->|"publish job id after commit"| mq[["RabbitMQ: builds"]]
+  mq -->|"prefetch 1, ack after the outcome"| worker["Worker"]
+  worker -->|"claim: conditional UPDATE"| pg
+  worker -->|"job lists changed"| redis
+  worker --> store
+  worker -->|"time and memory limit, no NVC_* settings"| child["Build process (pipeline)"]
+  prom["Prometheus"] -.->|"/metrics"| api
+  prom -.-> worker
+  prom -.-> mq
+  prom --> am["Alertmanager"] -->|"Telegram"| oncall(["On call"])
+  grafana["Grafana"] --> prom
+```
+
+A job's way through the queue:
+
+```mermaid
+sequenceDiagram
+  participant P as Phone
+  participant A as API
+  participant DB as PostgreSQL
+  participant Q as RabbitMQ
+  participant W as Worker
+  P->>A: POST /api/jobs (zip)
+  A->>DB: insert capture + job (queued), commit
+  A->>Q: publish job id (persistent, confirmed)
+  A-->>P: 201 job (queued)
+  Q->>W: job id
+  W->>DB: claim: queued → running
+  W->>W: build in a child process
+  W->>DB: metrics, files, status success / fail
+  W->>Q: ack
+  Note over Q,W: worker dies before the ack → the broker gives the job id to the next worker
+```
+
+### SOLID in this code
+
+| Principle             | Where                                                                                                                               |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Single responsibility | A route module per resource; a domain module per concern; a repository per aggregate; `logs.py` only logs, `security.py` only guards |
+| Open/closed           | A new failure kind is one class in `domain/errors.py` and one line in `api/errors.py`; a new resource is one router module          |
+| Liskov substitution   | Any object with the methods of `LocalStore` (put, fetch, copy, delete_prefix, response) can replace it; the worker takes any `Builder` |
+| Interface segregation | `Owners`, `Links`, `BrowserSessions`, `Pairings`, `Jobs` instead of one data-access class with every query                          |
+| Dependency inversion  | `create_app` builds the unit-of-work factory, the store and `JobService` and hands them in; the worker receives its builder           |
+
+### Patterns
+
+| Pattern                 | Where and why                                                                                        |
+| ----------------------- | ---------------------------------------------------------------------------------------------------- |
+| Layered architecture    | `api` → `domain` → `repositories` → `models`                                                          |
+| Repository              | `repositories/`: the only code with queries                                                           |
+| Unit of work            | `units_of_work(engine).begin()`: one ORM session, one transaction, committed or rolled back as a whole |
+| Composition root        | `create_app` wires every dependency in one place                                                      |
+| Middleware chain        | Request context → guard (Origin, size, anonymous upload) → security headers → routes                  |
+| Competing consumers     | Workers share the `builds` queue; prefetch 1, ack after the outcome is recorded                      |
+| Idempotent consumer     | A job is claimed with a conditional update: a duplicate or late message is skipped                     |
+| Reconciliation          | Queued jobs without a message (broker was down) are published again when the queue is empty           |
+| Cache-aside, versioned  | Job lists cached per owner; any change bumps the owner's version instead of hunting keys to delete     |
+| Graceful degradation    | Redis down: reads go to the database, rate limits are counted per process; broker down: jobs wait     |
+| Process isolation       | Each build in a child process with `RLIMIT_AS`, a timeout and a clean environment                     |
+
+### API
+
+The contract is OpenAPI 3.1, generated from the routes and `schemas.py`. It is served at
+`/api/docs` when the API runs with `NVC_API_DOCS=1`, and exported with `nvc-service openapi`
+(the browser client keeps a copy in `nvc-walk/openapi/nvc-service.json`).
+
+| Method and path                         | Who                     | What                                                |
+| --------------------------------------- | ----------------------- | --------------------------------------------------- |
+| `POST /api/devices`                     | phone app, first start  | Register, get the device key once                   |
+| `POST /api/pairings`                    | sign-in page            | A QR code and an 8-character code for 2 minutes     |
+| `POST /api/pairings/claim`              | sign-in page            | Has the phone approved? Then a session cookie       |
+| `POST /api/pairings/inspect`, `approve` | phone app               | Which computer asks; approve it                     |
+| `GET /api/computers`, `DELETE …/{id}`   | phone app               | Connected computers; sign one out                   |
+| `POST /api/auth/redeem`                 | service team's link     | Trade a one-time link for a session                 |
+| `GET /t/{token}`                        | reviewer link           | A fresh reviewer workspace                          |
+| `GET`, `DELETE /api/session`            | browser                 | Who is signed in; sign out                          |
+| `POST /api/jobs`                        | phone app               | Upload a capture (multipart field `bundle`)         |
+| `GET /api/jobs`, `GET /api/jobs/{id}`   | phone, browser          | Jobs of the caller, newest first; one job           |
+| `GET /api/jobs/{id}/files/{name}`       | phone, browser          | A file of the package of a successful job           |
+| `GET /api/samples`, `POST …/{id}/build` | reviewer                | Sample captures; build one in the workspace         |
+
+Every error answers `{"detail": "words for the user"}` with its status; a rejected bundle
+answers `{"detail": {"missing": [...], "message": "..."}}`:
+
+| Status | When                                                                  |
+| ------ | --------------------------------------------------------------------- |
+| 400    | A bundle without its parts, a malformed code or QR text               |
+| 401    | No device key and no live session, or an upload without either       |
+| 403    | A cross-site write; a caller of the wrong kind (only a phone uploads) |
+| 404    | No such job, file, pairing or sample — or it belongs to someone else  |
+| 409    | A file of a job that has not succeeded                                |
+| 410    | A one-time link that was used or has expired                          |
+| 413    | An upload over 400 MB, any other body over 64 KB                      |
+| 422    | A request that does not match its schema                              |
+| 429    | A rate limit, or three builds already queued or running               |
+| 500    | Anything unexpected: the same JSON shape, details only in the log     |
+
+### Error handling and logging
+
+- Domain code raises `DomainError` subclasses; `api/errors.py` maps them to status codes.
+- `logs.RequestContext`, the outermost middleware, gives each request an id (nginx's
+  `$request_id` when present), returns it as `X-Request-ID`, writes one JSON line per request
+  (method, path without link tokens, status, duration) and turns any exception no route handled
+  into a JSON 500, logging the stack trace with the request id.
+- Every log line is one JSON object on stdout; the worker's lines carry the job id.
+
+```json
+{"time": "2026-11-18T09:57:51.625Z", "level": "info", "logger": "nvc.worker", "message": "job_b1d067db422e success in 8 s", "job_id": "job_b1d067db422e", "status": "success", "duration_ms": 8012}
+```
+
+### Key Implementation Decisions
+
+| Decision                                                  | Rationale                                                                                              |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| ORM entities mapped onto the `db.py` tables               | The migrations own the schema; one description of the columns, checked against the migrated database |
+| Short transactions in `JobService`                        | No transaction stays open while 400 MB are received or copied                                          |
+| Owner row locked when a job is added                      | Two uploads of one phone that arrive together cannot both pass the cap of three active builds          |
+| Secrets stored as SHA-256 of 256-bit random tokens        | Tokens are random, not passwords: a fast hash is safe and lets a token be looked up by its hash        |
+| Size and anonymity checked before the body is parsed      | 400 MB of JSON, or an anonymous 400 MB upload, never reaches the parser or the disk                    |
+| The build gets a clean environment                        | A decoder bug in an uploaded video cannot read the database password                                   |
+
+### Code example
+
+The upload rule (`domain/jobs.py`), with the cap held under a lock of the owner row:
+
+```python
+with self.units.begin() as db:
+    Owners(db).lock(owner_id)
+    jobs = Jobs(db)
+    if jobs.active_count(owner_id) >= MAX_ACTIVE_JOBS:
+        raise _Busy
+    jobs.add(job_id, moment, owner_id=owner_id, sha256=sha, storage_key=key,
+             uploaded_at=moment, **capture)
+    return Added(jobs.view(job_id), created=True)
+```
+
+## Requirements Checklist
+
+### Minimum
+
+| #   | Requirement                                   | Status | Evidence/Notes                                                                                           |
+| --- | --------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------- |
+| 1   | Modern framework                              | ✅     | FastAPI 0.162, uvicorn                                                                                   |
+| 2   | Database for state                            | ✅     | PostgreSQL 17: 3NF schema, roles, views, triggers (`docs/database.md`)                                   |
+| 3   | ORM                                           | ✅     | SQLAlchemy 2.0 ORM: `models.py`, queries in `repositories/`                                              |
+| 4   | Layered architecture                          | ✅     | `api` → `domain` → `repositories`; no SQL in routes, no HTTP in rules                                   |
+| 5   | SOLID                                         | ✅     | _SOLID in this code_ above                                                                               |
+| 6   | API description                               | ✅     | OpenAPI 3.1 from the code; the tables above                                                             |
+| 7   | Global error handling                         | ✅     | `api/errors.py` for domain errors, `logs.RequestContext` for the rest                                    |
+| 8   | Structured logging                            | ✅     | JSON lines with request id or job id (`logs.py`)                                                         |
+| 9   | Production deployment, reachable from outside | ⚠️     | Containers ready (`compose.yaml`, images without secrets); a public host is not set up yet              |
+| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 214 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` 80 %, fails under 70 % (CI)            |
+| 11  | No paid libraries                             | ✅     | All dependencies are open source                                                                         |
+| 12  | No vulnerable packages                        | ✅     | `pip-audit` clean; runs in CI; floors in `pyproject.toml` close past advisories                          |
+| 13  | Version control                               | ✅     | Git history on GitHub                                                                                    |
+| 14  | JSON                                          | ✅     | Every request and answer except the upload (multipart) and package files                                |
+| 15  | Secrets outside the repository                | ✅     | `.env` (ignored) and environment variables; `compose.yaml` refuses to start without them                |
+| 16  | Runs from the repository without manual steps | ✅     | `docker compose up --build`: migrations, API, worker and web client                                     |
+| 17  | No own cryptography                           | ✅     | `secrets` for tokens, SHA-256 from `hashlib`; TLS belongs to the host in front of nginx                 |
+| 18  | No stubs instead of a real API                | ✅     | Every answer comes from the database or the object store                                                |
+| 19  | Modularity                                    | ✅     | _Project Structure_ above                                                                                |
+
+### Common mistakes
+
+| Mistake                         | Status | Evidence/Notes                                                                                              |
+| ------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------- |
+| Insecure hashing                | ✅     | No passwords exist; random 256-bit tokens are kept as SHA-256                                               |
+| Sensitive data in plain text    | ✅     | Device keys, sessions, links and pairing codes only as hashes; the e-mail of an erasure request is kept to answer it and listed only masked (`erasure_requests_masked`) |
+| Missing input validation        | ✅     | Pydantic schemas with lengths; zip size, entry count, paths and parts checked; codes and QR texts parsed    |
+| Missing error handling          | ✅     | See _Error handling and logging_                                                                            |
+| Wrong HTTP status codes         | ✅     | See the status table; tests assert them                                                                     |
+| Database inconsistent with docs | ✅     | `tests/unit/test_database.py` compares the tables and the privilege matrix with the migrated database      |
+| Missing API documentation       | ✅     | OpenAPI and this document                                                                                   |
+| Poor code quality               | ✅     | ruff (lint and format) in CI, pyright with no errors                                                        |
+| Inefficient queries             | ✅     | Indexes for every lookup (`docs/database.md` §6); a job list is one query on `v_job_status`                |
+| Hardcoded configuration         | ✅     | `settings.py` reads `NVC_*` variables                                                                       |
+| No modularity                   | ✅     | Layers and modules above                                                                                    |
+| Magic strings                   | ✅     | Named constants: `OWNER_DEVICE`, `LINK_ONCE`, `MAX_ACTIVE_JOBS`, `BUSY`, …                                  |
+| Code duplication                | ✅     | One `active_count`, one `_add` for uploads and samples, one `Jobs.add` for the API and the CLI              |
+| Not REST                        | ✅     | Resources with GET, POST and DELETE; actions as sub-resources (`/approve`, `/build`)                       |
+
+### Maximum
+
+| Requirement                 | Status | Evidence/Notes                                                                                        |
+| --------------------------- | ------ | ----------------------------------------------------------------------------------------------------- |
+| CI/CD with image and deploy | ⚠️     | CI: lint, dependency audit, tests with the coverage gate, image build; no registry push or deploy yet |
+| Microservices               | ⚠️     | API, worker and web client run and deploy as separate containers; they share one database            |
+| Asynchronous communication  | ✅     | RabbitMQ queue `builds`: durable, persistent messages with confirms, prefetch 1, ack after outcome   |
+| Caching                     | ✅     | Redis: device keys (1 h), job lists (60 s, versioned invalidation), shared rate-limit windows        |
+| Monitoring                  | ✅     | Prometheus scrapes the API, the worker and RabbitMQ; Grafana dashboard `NVC Maps service` (30 panels) |
+| Log management              | ⚠️     | Structured JSON logs ready for a collector; no ELK or Loki deployed                                   |
+| Request tracing             | ⚠️     | nginx's `X-Request-ID` reaches the API logs; the worker logs the job id, not the request id          |
+| Alerting                    | ✅     | 9 rules (API, worker or broker down, 5xx share, slow API, failing builds, backlog, memory) with unit tests; Alertmanager → Telegram |
+| Quality gates               | ⚠️     | Lint, audit, 70 % coverage gate, alert-rule tests in CI; no SonarQube, no deploy step to gate         |
+
+**Legend:** ✅ implemented · ⚠️ partial · ❌ not implemented
+
+## Known Limitations
+
+| Limitation                                     | Impact                                                    | Potential Solution                                                  |
+| ---------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------- |
+| No public deployment yet                       | The service is shown on a local Docker stack              | A host with Docker and TLS; push images from CI and deploy on green |
+| One build at a time per worker, oldest first   | One owner with many jobs delays others                    | More workers; take jobs fairly per owner                            |
+| A device key cannot be revoked                 | A lost phone keeps access to its maps                     | A revoke endpoint that deletes the owner's data                     |
+| Logs are not collected centrally               | Each container's logs are read with `docker compose logs` | Loki or ELK reading the JSON lines                                  |
+| Alerts reach Telegram only when configured     | Without a bot token they are seen in the consoles only    | `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`               |
+
+## References
+
+- `docs/database.md` — schema, roles, indexes, retention and erasure
+- `docs/VISION_AND_ARCHITECTURE.md` — the pipeline and its contracts
+- `README.md` — commands, the local stack, tests
+- `deploy/monitoring/README.md` — Prometheus, Alertmanager, Grafana, Telegram alerts
+- `../nvc-walk/docs/frontend.md` — the browser client

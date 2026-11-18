@@ -1,8 +1,11 @@
 # Local stack: Postgres, the migrations, the API, the build worker and the browser client —
-# each its own container, as they are deployed. The client (nginx, image from ../nvc-walk)
-# is the only public port and forwards /api and /t/ to the API.
+# each its own container, as they are deployed — with RabbitMQ (the build queue), Redis (cache
+# and shared rate limits) and the monitoring: Prometheus, Alertmanager and Grafana.
+# The client (nginx, image from ../nvc-walk) is the only public port and forwards /api and /t/
+# to the API; the consoles of RabbitMQ, Prometheus, Alertmanager and Grafana listen on
+# localhost only.
 #   cp .env.example .env             # fill in the passwords once
-#   docker compose up --build        → http://localhost:8000
+#   docker compose up --build        → http://localhost:8000, Grafana → http://localhost:3000
 #   docker compose exec api nvc-service login-link
 # Secrets come from .env, never from the image or this file. Database roles (docs/database.md):
 # the superuser only creates them on the first start of an empty volume; the migrate container
@@ -13,8 +16,16 @@
 x-service-env: &service-env
   NVC_DATABASE_URL: postgresql://nvc_app:${NVC_APP_PASSWORD:?set NVC_APP_PASSWORD in .env}@db:5432/nvc
   NVC_PUBLIC_URL: ${NVC_PUBLIC_URL:-http://localhost:8000}
+  NVC_RABBITMQ_URL: amqp://nvc:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}@rabbitmq:5672/%2F
+  NVC_REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/0
   # The API sits behind the client's nginx: trust its X-Forwarded-For for rate limits.
   NVC_FORWARDED_ALLOW_IPS: "*"
+
+x-service-depends: &service-depends
+  rabbitmq:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
 
 services:
   db:
@@ -34,6 +45,46 @@ services:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d nvc"]
       interval: 2s
       retries: 30
+
+  # The build queue: durable, so queued builds survive a restart. Management console on
+  # localhost only; its Prometheus plugin (port 15692) stays inside the network.
+  rabbitmq:
+    image: rabbitmq:4.4-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: nvc
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+    volumes:
+      - rabbitmq:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Cache and shared rate limits: nothing here must survive a restart, so nothing is saved.
+  redis:
+    image: redis:8.8-alpine
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 20
+    restart: unless-stopped
 
   migrate:
     platform: linux/amd64
@@ -55,6 +106,7 @@ services:
     volumes:
       - storage:/data
     depends_on:
+      <<: *service-depends
       migrate:
         condition: service_completed_successfully
     healthcheck:
@@ -67,10 +119,13 @@ services:
     platform: linux/amd64
     image: nvc-service:local
     command: ["nvc-service", "worker"]
-    environment: *service-env
+    environment:
+      <<: *service-env
+      NVC_METRICS_PORT: "9101"
     volumes:
       - storage:/data
     depends_on:
+      <<: *service-depends
       api:
         condition: service_healthy
     restart: unless-stopped
@@ -86,9 +141,58 @@ services:
       api:
         condition: service_healthy
 
-  # Disposable Postgres for the tests, no password, data in memory, only on localhost:
-  #   docker compose --profile test up -d db-test
-  #   NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres pytest
+  # --- Monitoring (deploy/monitoring/README.md) ---------------------------------------------
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./deploy/monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/monitoring/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+
+  # Alerts go to Telegram when TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set in .env;
+  # otherwise they are shown in the Alertmanager and Grafana consoles only.
+  alertmanager:
+    image: prom/alertmanager:v0.35.0
+    entrypoint: ["/bin/sh", "/etc/alertmanager/start.sh"]
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+    volumes:
+      - ./deploy/monitoring/alertmanager:/etc/alertmanager:ro
+      - alertmanager:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:13.2
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./deploy/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # --- Disposable services for the tests, only on localhost -------------------------------
+  #   docker compose --profile test up -d db-test redis-test rabbitmq-test
+  #   NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres \
+  #   NVC_TEST_REDIS_URL=redis://127.0.0.1:56379/0 \
+  #   NVC_TEST_RABBITMQ_URL=amqp://test:test@127.0.0.1:55672/%2F pytest
   db-test:
     profiles: ["test"]
     image: postgres:17
@@ -99,6 +203,26 @@ services:
     ports:
       - "127.0.0.1:55432:5432"
 
+  redis-test:
+    profiles: ["test"]
+    image: redis:8.8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:56379:6379"
+
+  rabbitmq-test:
+    profiles: ["test"]
+    image: rabbitmq:4.4-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: test
+      RABBITMQ_DEFAULT_PASS: test
+    ports:
+      - "127.0.0.1:55672:5672"
+
 volumes:
   db:
   storage:
+  rabbitmq:
+  prometheus:
+  alertmanager:
+  grafana:

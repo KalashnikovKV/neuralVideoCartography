@@ -1,4 +1,9 @@
-"""Build worker: takes the oldest queued job, builds the package, stores the result.
+"""Build worker: takes job ids from the build queue (RabbitMQ), builds, stores the result.
+
+The ``jobs`` table decides what is built: a job is claimed with a conditional update, so a
+message delivered twice or for a job that is no longer queued is skipped. The message is
+acknowledged once the outcome is recorded; a worker that dies mid-build leaves it to the
+broker, which gives it to the next worker (``redelivered``).
 
 A rejected capture ends as ``fail`` with a reason code (``failure_reasons`` holds the
 one-phrase message) and no package. A package that misses the quality budgets is also a
@@ -17,6 +22,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from collections.abc import Callable
@@ -25,21 +31,25 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import insert, select, update
-from sqlalchemy.engine import Connection, Engine
+from pika.exceptions import AMQPError
+from prometheus_client import start_http_server
+from sqlalchemy.engine import Engine
 
 from nvc.service.bundle import BundleError, BundleFiles, extract
-from nvc.service.db import (
-    artifact_kinds,
-    artifacts,
-    captures,
-    job_checks,
-    job_metrics,
-    job_warnings,
-    jobs,
-    now,
+from nvc.service.cache import JobLists, NoCache, cache_for
+from nvc.service.db import now
+from nvc.service.domain.retention import purge_expired
+from nvc.service.logs import job_context
+from nvc.service.metrics import (
+    BUILD_DURATION,
+    BUILDS,
+    JOBS_REPUBLISHED,
+    JOBS_REQUEUED,
+    RETENTION_DELETED,
+    WORKER_BUSY,
 )
-from nvc.service.retention import purge_expired
+from nvc.service.queue import Consumer
+from nvc.service.repositories import Jobs, units_of_work
 from nvc.service.settings import Settings
 from nvc.service.storage import LocalStore
 
@@ -51,6 +61,7 @@ MAX_ATTEMPTS = 2
 MEMORY_LIMIT_BYTES = 6 * 1024**3
 # Jobs of a worker that died are looked for this often, the retention purge runs daily.
 REQUEUE_EVERY_SEC = 60
+RECONNECT_SEC = 5
 PURGE_EVERY_SEC = 24 * 3600
 
 # Pipeline exception class → failure_reasons.code; the messages live in the database
@@ -120,59 +131,61 @@ def subprocess_builder(timeout_sec: int) -> Builder:
     return build
 
 
-def claim(engine: Engine) -> str | None:
-    """Mark the oldest queued job as running; concurrent workers skip locked rows."""
-    with engine.begin() as conn:
-        row = conn.execute(
-            select(jobs.c.id)
-            .where(jobs.c.status == "queued")
-            .order_by(jobs.c.created_at)
-            .limit(1)
-            .with_for_update(skip_locked=True)
-        ).first()
-        if row is None:
-            return None
-        conn.execute(
-            update(jobs)
-            .where(jobs.c.id == row.id)
-            .values(status="running", started_at=now(), attempts=jobs.c.attempts + 1)
+ABANDONED = "worker stopped during the build twice"
+
+
+def next_queued(engine: Engine) -> str | None:
+    """The oldest job waiting to be built."""
+    with units_of_work(engine).begin() as db:
+        queued = Jobs(db).queued_ids()
+    return queued[0] if queued else None
+
+
+def claim(engine: Engine, job_id: str, *, redelivered: bool = False) -> bool:
+    """Mark the job as running; False if there is nothing to build for this message.
+
+    A message the broker gives again after a worker died finds its job still running: it is
+    built once more, and failed once it has used up MAX_ATTEMPTS.
+    """
+    moment = now()
+    with units_of_work(engine).begin() as db:
+        jobs = Jobs(db)
+        if jobs.claim(job_id, moment, retry=redelivered, max_attempts=MAX_ATTEMPTS):
+            return True
+        if redelivered:
+            jobs.abandon(job_id, moment, failure_code=SERVICE_ERROR, detail=ABANDONED)
+        return False
+
+
+def requeue_stale(engine: Engine, older_than_sec: int, lists: JobLists | None = None) -> int:
+    """Jobs left running by a dead worker go back to the queue, or fail after MAX_ATTEMPTS.
+
+    The broker normally gives such a job to the next worker at once; this catches a job whose
+    message was lost. Returns how many were queued again.
+    """
+    moment = now()
+    with units_of_work(engine).begin() as db:
+        requeued, failed = Jobs(db).requeue_stale(
+            moment - timedelta(seconds=older_than_sec),
+            moment,
+            max_attempts=MAX_ATTEMPTS,
+            failure_code=SERVICE_ERROR,
+            detail=ABANDONED,
         )
-        return row.id
+    if lists is not None and (requeued or failed):
+        lists.changed_everywhere()
+    return requeued
 
 
-def requeue_stale(engine: Engine, older_than_sec: int) -> int:
-    """Jobs left running by a dead worker go back to the queue, or fail after MAX_ATTEMPTS."""
-    stale = (jobs.c.status == "running") & (
-        jobs.c.started_at < now() - timedelta(seconds=older_than_sec)
-    )
-    with engine.begin() as conn:
-        conn.execute(
-            update(jobs)
-            .where(stale, jobs.c.attempts >= MAX_ATTEMPTS)
-            .values(
-                status="fail",
-                failure_code=SERVICE_ERROR,
-                detail="worker stopped during the build twice",
-                finished_at=now(),
-            )
-        )
-        result = conn.execute(
-            update(jobs)
-            .where(stale, jobs.c.attempts < MAX_ATTEMPTS)
-            .values(status="queued", started_at=None)
-        )
-        return result.rowcount
-
-
-def _finish(conn: Connection, job_id: str, **values: Any) -> None:
+def _finish(jobs: Jobs, job_id: str, **values: Any) -> None:
     if values.get("detail"):
         values["detail"] = values["detail"][:MAX_DETAIL]
-    conn.execute(update(jobs).where(jobs.c.id == job_id).values(finished_at=now(), **values))
+    jobs.finish(job_id, now(), **values)
 
 
 def fail(engine: Engine, job_id: str, code: str, detail: str, method: str | None = None) -> None:
-    with engine.begin() as conn:
-        _finish(conn, job_id, status="fail", failure_code=code, detail=detail, method=method)
+    with units_of_work(engine).begin() as db:
+        _finish(Jobs(db), job_id, status="fail", failure_code=code, detail=detail, method=method)
 
 
 def _triangles(path: Path) -> int:
@@ -209,14 +222,19 @@ def _reason(outcome: BuildOutcome) -> str:
     return REASONS.get(outcome.error or "", SERVICE_ERROR)
 
 
-def _save_checks(conn: Connection, job_id: str, results: Any) -> None:
-    rows = [
-        {"job_id": job_id, "check_code": item.code, "passed": item.passed, "detail": item.detail}
-        for item in results
-        if item.applicable
-    ]
-    if rows:
-        conn.execute(insert(job_checks), rows)
+def _save_checks(jobs: Jobs, job_id: str, results: Any) -> None:
+    jobs.add_checks(
+        [
+            {
+                "job_id": job_id,
+                "check_code": item.code,
+                "passed": item.passed,
+                "detail": item.detail,
+            }
+            for item in results
+            if item.applicable
+        ]
+    )
 
 
 def _sha256(path: Path) -> str:
@@ -231,13 +249,11 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
     """Build one claimed job and record its outcome. Returns the final status."""
     from nvc.quality import evaluate_package
 
-    with engine.begin() as conn:
-        capture_key = conn.execute(
-            select(captures.c.storage_key)
-            .select_from(jobs.join(captures, jobs.c.capture_id == captures.c.id))
-            .where(jobs.c.id == job_id)
-        ).scalar_one()
-        kinds = set(conn.execute(select(artifact_kinds.c.name)).scalars())
+    units = units_of_work(engine)
+    with units.begin() as db:
+        jobs = Jobs(db)
+        capture_key = jobs.capture_key(job_id)
+        kinds = jobs.artifact_kinds()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         capture = work / "capture.zip"
@@ -266,10 +282,11 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
         quality = evaluate_package(out)
         if not quality.ok:
             failures = "; ".join(f"{item.code}: {item.detail}" for item in quality.failures())
-            with engine.begin() as conn:
-                _save_checks(conn, job_id, quality.results)
+            with units.begin() as db:
+                jobs = Jobs(db)
+                _save_checks(jobs, job_id, quality.results)
                 _finish(
-                    conn,
+                    jobs,
                     job_id,
                     status="fail",
                     failure_code=OVER_BUDGET,
@@ -298,19 +315,11 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
                             "created_at": now(),
                         }
                     )
-            with engine.begin() as conn:
-                conn.execute(insert(job_metrics).values(job_id=job_id, **metrics))
-                if warnings:
-                    conn.execute(
-                        insert(job_warnings),
-                        [
-                            {"job_id": job_id, "position": index, "message": text}
-                            for index, text in enumerate(warnings)
-                        ],
-                    )
-                _save_checks(conn, job_id, quality.results)
-                conn.execute(insert(artifacts), stored)
-                _finish(conn, job_id, status="success", method=method)
+            with units.begin() as db:
+                jobs = Jobs(db)
+                jobs.add_result(job_id, metrics, warnings, stored)
+                _save_checks(jobs, job_id, quality.results)
+                _finish(jobs, job_id, status="success", method=method)
         except Exception:
             # The job was erased or purged while it was being built, or the database failed:
             # no row points at these files, so they must not stay in the store.
@@ -319,41 +328,162 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
         return "success"
 
 
+def handle(
+    engine: Engine,
+    store: LocalStore,
+    job_id: str,
+    build: Builder,
+    *,
+    redelivered: bool = False,
+    lists: JobLists | None = None,
+) -> str | None:
+    """One message: claim the job, build it, record the outcome. Returns the final status, or
+    None when the message had nothing to build."""
+    lists = lists or JobLists(NoCache())
+    owner = _owner(engine, job_id)
+    if not claim(engine, job_id, redelivered=redelivered):
+        if owner and redelivered:
+            lists.changed(owner)  # it may just have been failed as abandoned
+        log.info("nothing to build for %s", job_id)
+        return None
+    if owner:
+        lists.changed(owner)
+    WORKER_BUSY.set(1)
+    log.info("building %s", job_id)
+    started = time.monotonic()
+    try:
+        status = run_job(engine, store, job_id, build)
+    except Exception as exc:  # noqa: BLE001 - a broken bundle must not stop the worker
+        log.exception("job %s could not be built", job_id)
+        fail(engine, job_id, SERVICE_ERROR, str(exc))
+        status = "fail"
+    finally:
+        WORKER_BUSY.set(0)
+    seconds = time.monotonic() - started
+    if owner:
+        lists.changed(owner)
+    BUILD_DURATION.observe(seconds)
+    BUILDS.labels(status, _failure_code(engine, job_id) or "none").inc()
+    log.info(
+        "%s %s in %.0f s",
+        job_id,
+        status,
+        seconds,
+        extra={"status": status, "duration_ms": round(seconds * 1000)},
+    )
+    return status
+
+
+def _owner(engine: Engine, job_id: str) -> str | None:
+    with units_of_work(engine).begin() as db:
+        view = Jobs(db).find(job_id)
+    return view.owner_id if view else None
+
+
+def _failure_code(engine: Engine, job_id: str) -> str | None:
+    with units_of_work(engine).begin() as db:
+        view = Jobs(db).find(job_id)
+    return view.failure_code if view else None
+
+
 def run_forever(settings: Settings, engine: Engine, poll_sec: float = 2.0) -> None:
+    """Build jobs from the queue until stopped; reconnect when the broker goes away."""
+    if not settings.rabbitmq_url:
+        raise SystemExit("NVC_RABBITMQ_URL is not set: the worker takes its jobs from RabbitMQ")
     store = LocalStore(settings.storage_dir / "objects")
     build = subprocess_builder(settings.job_timeout_sec)
-    log.info("worker ready")
-    next_requeue = next_purge = time.monotonic()
+    lists = JobLists(cache_for(settings.redis_url))
+    start_http_server(settings.metrics_port)
+    while True:
+        try:
+            with Consumer(settings.rabbitmq_url) as consumer:
+                log.info("worker ready")
+                _serve(settings, engine, store, build, lists, consumer, poll_sec)
+        except AMQPError as exc:
+            log.warning("lost the broker (%s); connecting again in %d s", exc, RECONNECT_SEC)
+            time.sleep(RECONNECT_SEC)
+
+
+def _serve(
+    settings: Settings,
+    engine: Engine,
+    store: LocalStore,
+    build: Builder,
+    lists: JobLists,
+    consumer: Consumer,
+    poll_sec: float,
+) -> None:
+    next_recover = next_purge = time.monotonic()
     while True:
         moment = time.monotonic()
-        if moment >= next_requeue:
-            stale = requeue_stale(engine, settings.stale_job_sec)
-            if stale:
-                log.warning("requeued %d stale jobs", stale)
-            next_requeue = moment + REQUEUE_EVERY_SEC
+        if moment >= next_recover:
+            _recover(engine, consumer, lists, settings.stale_job_sec)
+            next_recover = moment + REQUEUE_EVERY_SEC
         if moment >= next_purge:
-            _purge(engine, store, settings.retention_days)
+            _purge(engine, store, settings.retention_days, lists)
             next_purge = moment + PURGE_EVERY_SEC
-        job_id = claim(engine)
-        if job_id is None:
-            time.sleep(poll_sec)
+        delivery = consumer.next(poll_sec)
+        if delivery is None:
             continue
-        log.info("building %s", job_id)
-        started = time.monotonic()
+        job_id, redelivered = delivery.job_id, delivery.redelivered
+        with job_context(job_id):
+            _while_alive(
+                consumer,
+                lambda: handle(engine, store, job_id, build, redelivered=redelivered, lists=lists),
+            )
+        consumer.ack(delivery)
+
+
+def _while_alive(consumer: Consumer, work: Callable[[], object]) -> None:
+    """Run ``work`` in a thread and answer the broker's heartbeats until it ends: a build may
+    take 15 minutes, far longer than the broker waits for a silent connection."""
+    errors: list[BaseException] = []
+
+    def target() -> None:
         try:
-            status = run_job(engine, store, job_id, build)
-        except Exception as exc:  # noqa: BLE001 - a broken bundle must not stop the worker
-            log.exception("job %s could not be built", job_id)
-            fail(engine, job_id, SERVICE_ERROR, str(exc))
-            status = "fail"
-        log.info("%s %s in %.0f s", job_id, status, time.monotonic() - started)
+            work()
+        except BaseException as exc:  # noqa: BLE001 - re-raised in the consumer's thread
+            errors.append(exc)
+
+    thread = threading.Thread(target=target, name="build")
+    thread.start()
+    while thread.is_alive():
+        consumer.keep_alive(1)
+        thread.join(timeout=0)
+    if errors:
+        raise errors[0]
 
 
-def _purge(engine: Engine, store: LocalStore, retention_days: int) -> None:
+def _recover(engine: Engine, consumer: Consumer, lists: JobLists, stale_sec: int) -> None:
+    """Jobs of a dead worker back to the queue; queued jobs without a message published again.
+
+    Republishing only when no message is waiting means every queued job in the database has
+    lost its message (the broker was down when it was added); a duplicate would be skipped.
+    """
+    requeued = requeue_stale(engine, stale_sec, lists)
+    if requeued:
+        JOBS_REQUEUED.inc(requeued)
+        log.warning("requeued %d stale jobs", requeued)
+    if consumer.waiting():
+        return
+    with units_of_work(engine).begin() as db:
+        orphans = Jobs(db).queued_ids()
+    for job_id in orphans:
+        consumer.publish(job_id)
+        JOBS_REPUBLISHED.inc()
+    if orphans:
+        log.warning("published %d queued jobs again", len(orphans))
+
+
+def _purge(engine: Engine, store: LocalStore, retention_days: int, lists: JobLists) -> None:
     """The daily retention purge; a failure is logged and tried again the next day."""
     try:
         deleted = purge_expired(engine, store, retention_days)
     except Exception:  # noqa: BLE001 - the purge must not stop the builds
         log.exception("retention purge failed")
         return
+    RETENTION_DELETED.labels("captures").inc(deleted.captures)
+    RETENTION_DELETED.labels("files").inc(deleted.files)
+    if deleted.captures:
+        lists.changed_everywhere()
     log.info("retention purge: %d captures, %d files", deleted.captures, deleted.files)

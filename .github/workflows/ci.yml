@@ -40,8 +40,22 @@ jobs:
           --health-cmd "pg_isready -U postgres"
           --health-interval 2s
           --health-retries 30
+      # The build queue and the cache, for the tests of the real broker and Redis.
+      redis:
+        image: redis:8.8-alpine
+      rabbitmq:
+        image: rabbitmq:4.4-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: test
+          RABBITMQ_DEFAULT_PASS: test
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-retries 30
     env:
       NVC_TEST_DATABASE_URL: postgresql://postgres@postgres:5432/postgres
+      NVC_TEST_REDIS_URL: redis://redis:6379/0
+      NVC_TEST_RABBITMQ_URL: amqp://test:test@rabbitmq:5672/%2F
     steps:
       - uses: actions/checkout@v4
       - name: Install system libraries for OpenCV and Open3D
@@ -49,8 +63,33 @@ jobs:
       - name: Install package
         # No PyTorch: the tests do not use the monocular depth model.
         run: pip install -e ".[dev,service,worker]"
-      - name: Pytest
-        run: pytest -q
+      - name: Audit dependencies
+        # Known advisories in anything installed fail the build (the package itself is skipped).
+        run: pip-audit --skip-editable --progress-spinner off
+      - name: Pytest with coverage
+        # Fails below 70 % of the package (fail_under in pyproject.toml).
+        run: pytest -q --cov --cov-report=term
+
+  monitoring:
+    name: Monitoring config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prometheus config, alert rules and their unit tests
+        working-directory: deploy/monitoring/prometheus
+        run: |
+          promtool="docker run --rm -v $PWD:/etc/prometheus:ro -w /etc/prometheus --entrypoint /bin/promtool prom/prometheus:v3.16.0"
+          $promtool check config prometheus.yml
+          $promtool check rules alerts.yml
+          $promtool test rules alerts.test.yml
+      - name: Alertmanager config, without and with Telegram
+        working-directory: deploy/monitoring/alertmanager
+        run: |
+          check='sh -c "$(sed "s#^exec .*#true#" /etc/alertmanager/start.sh)" && /bin/amtool check-config /tmp/alertmanager.yml'
+          docker run --rm -v "$PWD:/etc/alertmanager:ro" --entrypoint /bin/sh prom/alertmanager:v0.35.0 -c "$check"
+          docker run --rm -e TELEGRAM_BOT_TOKEN=123456:test -e TELEGRAM_CHAT_ID=-100123 -v "$PWD:/etc/alertmanager:ro" --entrypoint /bin/sh prom/alertmanager:v0.35.0 -c "$check"
+      - name: Grafana dashboard is valid JSON
+        run: python3 -m json.tool deploy/monitoring/grafana/dashboards/nvc-maps.json > /dev/null
 
   image:
     name: Docker image

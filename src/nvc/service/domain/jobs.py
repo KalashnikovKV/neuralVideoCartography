@@ -1,0 +1,277 @@
+"""Captures and their builds: what a phone sends, what a reviewer builds, what anyone may read.
+
+Rules: only a phone adds captures and only a reviewer builds samples; an owner has at most
+three builds queued or running; the same capture sent again returns its job, and after a
+failure of the service (not of the capture) it is queued again; a job of someone else is
+"not found". An upload is checked on disk before anything is stored, and the transactions are
+short: none is open while a file is received or copied. A job is handed to the build queue
+only after its row is committed, and every change of an owner's jobs tells the job-list cache.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from sqlalchemy.exc import IntegrityError
+
+from nvc.service.bundle import BundleError, capture_info, missing_parts, zip_names
+from nvc.service.cache import JobLists
+from nvc.service.db import FAULT_SERVICE, OWNER_GUEST, new_job_id, now
+from nvc.service.domain.access import Caller
+from nvc.service.domain.errors import Invalid, NotAllowed, NotFound, NotReady, TooLarge, TooMany
+from nvc.service.metrics import JOBS_QUEUED, QUEUE_PUBLISH_ERRORS
+from nvc.service.models import Capture, JobView
+from nvc.service.queue import JobQueue
+from nvc.service.repositories import Jobs, Owners, UnitsOfWork
+from nvc.service.storage import LocalStore
+
+log = logging.getLogger("nvc.jobs")
+
+MAX_ACTIVE_JOBS = 3
+BUSY = "Three maps are already being built. Wait until one finishes."
+TOO_LARGE = "The capture file is larger than 400 MB."
+NO_SUCH_FILE = "There is no such file in the package."
+SUCCESS = "success"
+PACKAGE_ZIP = "package.zip"
+CHUNK_BYTES = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class Added:
+    """The job a request led to; ``created`` is False when it already existed."""
+
+    job: JobView
+    created: bool
+
+
+@dataclass(frozen=True)
+class Sample:
+    """A capture we recorded with the phone app, and the reviewer's job built from it."""
+
+    capture: Capture
+    job_id: str | None
+
+
+@dataclass(frozen=True)
+class PackageFile:
+    storage_key: str
+    media_type: str
+    download_name: str | None
+
+
+class _Busy(Exception):
+    """The owner reached MAX_ACTIVE_JOBS while the request was being handled."""
+
+
+class JobService:
+    def __init__(
+        self,
+        units: UnitsOfWork,
+        store: LocalStore,
+        max_upload_bytes: int,
+        queue: JobQueue,
+        lists: JobLists,
+    ) -> None:
+        self.units = units
+        self.store = store
+        self.max_upload_bytes = max_upload_bytes
+        self.queue = queue
+        self.lists = lists
+
+    # --- Who may do what ----------------------------------------------------------------
+
+    @staticmethod
+    def check_uploader(who: Caller) -> None:
+        if not who.can_upload:
+            raise NotAllowed("Captures are added from the NVC Maps app on a phone.")
+
+    @staticmethod
+    def check_reviewer(who: Caller) -> None:
+        if who.kind != OWNER_GUEST:
+            raise NotAllowed("Sample captures are available with the reviewer link.")
+
+    # --- Reading jobs -------------------------------------------------------------------
+
+    def list(self, owner_id: str, status: str | None) -> list[JobView]:
+        with self.units.begin() as db:
+            return Jobs(db).views_of(owner_id, status)
+
+    def get(self, owner_id: str, job_id: str) -> JobView:
+        """The owner's job; opening it restarts its retention period."""
+        view = self._own(owner_id, job_id)
+        with self.units.begin() as db:
+            Jobs(db).opened(job_id, now())
+        return view
+
+    def file(self, owner_id: str, job_id: str, name: str) -> PackageFile:
+        """A file of the package of a successful job; a failed job has nothing to download."""
+        view = self._own(owner_id, job_id)
+        with self.units.begin() as db:
+            found = Jobs(db).package_file(job_id, name)
+        if found is None:
+            raise NotFound(NO_SUCH_FILE)
+        if view.status != SUCCESS:
+            raise NotReady("Only a ready map has a package to download.")
+        if found.storage_key is None:
+            raise NotFound(NO_SUCH_FILE)
+        download = f"{job_id}.zip" if name == PACKAGE_ZIP else None
+        return PackageFile(found.storage_key, found.media_type, download)
+
+    def _own(self, owner_id: str, job_id: str) -> JobView:
+        with self.units.begin() as db:
+            view = Jobs(db).view_of(owner_id, job_id)
+        if view is None:
+            raise NotFound("This map was not found.")
+        return view
+
+    # --- Adding a capture ---------------------------------------------------------------
+
+    def upload(self, owner_id: str, stream: BinaryIO) -> Added:
+        """Queue a capture bundle (zip) received as a stream."""
+        self._check_room(owner_id)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bundle.zip"
+            sha, size = self._receive(stream, path)
+            _check_bundle(path)
+            with self.units.begin() as db:
+                existing = Jobs(db).latest_with_hash(owner_id, sha)
+            if existing and existing.status == "fail" and existing.fault == FAULT_SERVICE:
+                # The service failed, not the capture: sending it again builds it again.
+                self.store.put(existing.storage_key, path)
+                with self.units.begin() as db:
+                    jobs = Jobs(db)
+                    jobs.queue_again(existing.id, now())
+                    view = jobs.view(existing.id)
+                self._queued(owner_id, existing.id, "requeue")
+                return Added(view, created=True)
+            if existing:
+                with self.units.begin() as db:
+                    return Added(Jobs(db).view(existing.id), created=False)
+            job_id = new_job_id()
+            key = f"captures/{job_id}.zip"
+            info = capture_info(path)
+            self.store.put(key, path)
+        return self._add(owner_id, job_id, key, sha, "upload", size_bytes=size, **info)
+
+    def samples(self, owner_id: str) -> list[Sample]:
+        with self.units.begin() as db:
+            return [Sample(capture, job_id) for capture, job_id in Jobs(db).samples(owner_id)]
+
+    def build_sample(self, owner_id: str, sample_id: int) -> Added:
+        """Copy a sample capture into the reviewer's workspace and queue its build."""
+        with self.units.begin() as db:
+            jobs = Jobs(db)
+            found = jobs.samples(owner_id, sample_id)
+            if not found:
+                raise NotFound("This sample capture was not found.")
+            sample, built = found[0]
+            if built is not None:
+                return Added(jobs.view(built), created=False)
+            active = jobs.active_count(owner_id)
+        if active >= MAX_ACTIVE_JOBS:
+            raise TooMany(BUSY)
+        job_id = new_job_id()
+        key = f"captures/{job_id}.zip"
+        self.store.copy(sample.storage_key, key)
+        return self._add(
+            owner_id,
+            job_id,
+            key,
+            sample.sha256,
+            "sample",
+            label=sample.label,
+            size_bytes=sample.size_bytes,
+            duration_sec=sample.duration_sec,
+            video_width=sample.video_width,
+            video_height=sample.video_height,
+            depth_frames=sample.depth_frames,
+        )
+
+    def _check_room(self, owner_id: str) -> None:
+        with self.units.begin() as db:
+            active = Jobs(db).active_count(owner_id)
+        if active >= MAX_ACTIVE_JOBS:
+            raise TooMany(BUSY)
+
+    def _receive(self, stream: BinaryIO, path: Path) -> tuple[str, int]:
+        """Write the upload to disk with its SHA-256 and size, stopping at the size limit."""
+        digest = hashlib.sha256()
+        size = 0
+        with path.open("wb") as out:
+            while chunk := stream.read(CHUNK_BYTES):
+                size += len(chunk)
+                if size > self.max_upload_bytes:
+                    raise TooLarge(TOO_LARGE)
+                digest.update(chunk)
+                out.write(chunk)
+        return digest.hexdigest(), size
+
+    def _add(
+        self, owner_id: str, job_id: str, key: str, sha: str, source: str, **capture: Any
+    ) -> Added:
+        """Record a stored capture and its queued job, holding the cap of active builds.
+
+        The owner row is locked first, so two requests of one owner that arrive together
+        cannot both pass the cap. The same capture added twice at once ends in a unique
+        violation: the other request made the job, and this one returns it.
+        """
+        moment = now()
+        try:
+            with self.units.begin() as db:
+                Owners(db).lock(owner_id)
+                jobs = Jobs(db)
+                if jobs.active_count(owner_id) >= MAX_ACTIVE_JOBS:
+                    raise _Busy
+                jobs.add(
+                    job_id,
+                    moment,
+                    owner_id=owner_id,
+                    sha256=sha,
+                    storage_key=key,
+                    uploaded_at=moment,
+                    **capture,
+                )
+                view = jobs.view(job_id)
+        except _Busy:
+            self.store.delete_prefix(key)
+            raise TooMany(BUSY) from None
+        except IntegrityError:
+            self.store.delete_prefix(key)
+            with self.units.begin() as db:
+                jobs = Jobs(db)
+                existing = jobs.latest_with_hash(owner_id, sha)
+                return Added(jobs.view(existing.id), created=False)
+        self._queued(owner_id, job_id, source)
+        return Added(view, created=True)
+
+    def _queued(self, owner_id: str, job_id: str, source: str) -> None:
+        """After the commit: the owner's job list changed and the job goes to the build queue.
+
+        A failed publish does not fail the request: the job is safely queued in the database,
+        and the worker publishes queued jobs without a message again.
+        """
+        self.lists.changed(owner_id)
+        try:
+            self.queue.publish(job_id)
+        except Exception as exc:  # noqa: BLE001 - any broker failure, the job row is committed
+            QUEUE_PUBLISH_ERRORS.inc()
+            log.warning("job %s could not be published to the build queue: %s", job_id, exc)
+            return
+        JOBS_QUEUED.labels(source).inc()
+
+
+def _check_bundle(path: Path) -> None:
+    """A zip with every part the pipeline needs; Invalid names what is missing."""
+    try:
+        missing = missing_parts(zip_names(path))
+    except BundleError as exc:
+        raise Invalid({"missing": [], "message": str(exc)}) from exc
+    if missing:
+        raise Invalid(
+            {"missing": missing, "message": f"The capture is missing: {', '.join(missing)}."}
+        )

@@ -1,0 +1,101 @@
+# Alert rules for the NVC Maps job service.
+# "critical" means the service is not working and someone should look now;
+# "warning" means degradation that can wait for working hours.
+groups:
+  - name: nvc-maps
+    rules:
+      - alert: NvcApiDown
+        expr: up{job="api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API is down"
+          description: "Prometheus has not been able to scrape the API (api:8000/metrics) for 1 minute. Users cannot upload or fetch jobs. Check the api container: docker compose ps api, docker compose logs api."
+
+      - alert: NvcWorkerDown
+        expr: up{job="worker"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Build worker is down"
+          description: "Prometheus has not been able to scrape the worker (worker:9101/metrics) for 2 minutes. New jobs stay queued and no maps are built. A running build can take up to 15 minutes, but the metrics endpoint should still answer. Check the worker container logs."
+
+      - alert: NvcBrokerDown
+        expr: up{job="rabbitmq"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "RabbitMQ is down"
+          description: "Prometheus has not been able to scrape RabbitMQ (rabbitmq:15692) for 1 minute. Jobs cannot be queued or picked up. Check the rabbitmq container and its disk space."
+
+      - alert: NvcHighErrorRate
+        expr: |
+          (
+            sum(rate(nvc_http_requests_total{job="api", status=~"5.."}[5m]))
+            /
+            sum(rate(nvc_http_requests_total{job="api"}[5m]))
+          ) > 0.05
+          and
+          sum(rate(nvc_http_requests_total{job="api"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 5% of API answers are server errors"
+          description: "{{ $value | humanizePercentage }} of API requests answered with a 5xx status over the last 5 minutes (sustained for 5 minutes). See the HTTP row in the Grafana dashboard 'NVC Maps service' to find the route, then check the api logs."
+
+      - alert: NvcSlowApi
+        # Upload requests (POST /api/jobs) are excluded: they carry large files
+        # and are slow by nature. The expression subtracts the upload buckets from
+        # the total; "or" keeps the total when there are no upload series.
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(nvc_http_request_duration_seconds_bucket{job="api"}[5m]))
+            - sum by (le) (rate(nvc_http_request_duration_seconds_bucket{job="api", method="POST", route="/api/jobs"}[5m]))
+            or
+            sum by (le) (rate(nvc_http_request_duration_seconds_bucket{job="api"}[5m]))
+          ) > 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API is slow (p95 over 1 s)"
+          description: "The 95th percentile of API latency, excluding uploads, is {{ $value | humanizeDuration }} and has been over 1 second for 10 minutes. Look at the latency panel in Grafana, then check CPU and memory of the api container and the database."
+
+      - alert: NvcBuildsFailingOnService
+        expr: sum(increase(nvc_builds_total{job="worker", status="fail", reason=~"service_error|timeout"}[30m])) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "Builds are failing because of the service, not the input"
+          description: "{{ $value | printf \"%.0f\" }} builds failed with reason service_error or timeout in the last 30 minutes. These are not bad user captures: look at the worker logs, free disk space and memory."
+
+      - alert: NvcQueueBacklog
+        expr: rabbitmq_queue_messages_ready{queue="builds"} > 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Build queue is backing up"
+          description: "{{ $value }} jobs have been waiting in the 'builds' queue for more than 10 minutes. The worker is probably busy with long builds or stuck. Check the worker status and the 'worker busy' panel."
+
+      - alert: NvcNoBuildConsumer
+        expr: rabbitmq_queue_consumers{queue="builds"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Nobody is consuming the build queue"
+          description: "The 'builds' queue has had no consumer for 2 minutes, so queued jobs are not processed. The worker may have crashed or lost its connection to RabbitMQ. Restart the worker and check its logs."
+
+      - alert: NvcHighMemory
+        expr: process_resident_memory_bytes{job=~"api|worker"} > 1.5e9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} process uses a lot of memory"
+          description: "The {{ $labels.job }} process has used {{ $value | humanize1024 }}B of resident memory for 10 minutes (limit for this alert is 1.5 GB). This covers the long-running process only; the build child process (up to 6 GB) is not included. A leak is likely, consider restarting the container."

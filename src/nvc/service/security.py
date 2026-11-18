@@ -1,19 +1,22 @@
 """HTTP hardening: body size limits, anonymous upload refusal, Origin check, security
-headers, rate limits, log redaction."""
+headers, rate limits."""
 
 from __future__ import annotations
 
 import ipaddress
 import json
-import logging
-import re
 import threading
 import time
+import uuid
 from collections import deque
 from http.cookies import CookieError, SimpleCookie
+from typing import Protocol
 from urllib.parse import urlsplit
 
+import redis
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from nvc.service.cache import warn_down
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -224,6 +227,49 @@ class RateLimiter:
         return len(self._hits)
 
 
+class Limiter(Protocol):
+    def allow(self, key: str) -> bool: ...
+
+
+# The same sliding window as RateLimiter, as one atomic step in Redis: drop the hits that left
+# the window, refuse when the window is full, otherwise record this hit.
+_SLIDING_WINDOW = """
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1] - ARGV[2])
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then
+  return 0
+end
+redis.call('ZADD', KEYS[1], ARGV[1], ARGV[4])
+redis.call('PEXPIRE', KEYS[1], math.ceil(ARGV[2] * 1000))
+return 1
+"""
+
+
+class SharedRateLimiter:
+    """The sliding window kept in Redis, so every API process counts the same hits.
+
+    When Redis is unreachable the limit is counted in this process instead: a limit is never
+    lifted because the cache is down.
+    """
+
+    def __init__(self, client: redis.Redis, bucket: str, limit: int, window_sec: float) -> None:
+        self.bucket = bucket
+        self.limit = limit
+        self.window_sec = window_sec
+        self.fallback = RateLimiter(limit, window_sec)
+        self._script = client.register_script(_SLIDING_WINDOW)
+
+    def allow(self, key: str) -> bool:
+        try:
+            allowed = self._script(
+                keys=[f"nvc:limit:{self.bucket}:{key}"],
+                args=[time.time(), self.window_sec, self.limit, uuid.uuid4().hex],
+            )
+        except redis.RedisError as exc:
+            warn_down(exc)
+            return self.fallback.allow(key)
+        return bool(allowed)
+
+
 def client_key(host: str | None) -> str:
     """Rate-limit key of an address: an IPv6 client owns a whole /64, so the /64 is the key."""
     if not host:
@@ -235,18 +281,3 @@ def client_key(host: str | None) -> str:
     if address.version == 6:
         return str(ipaddress.ip_network(f"{address}/64", strict=False))
     return host
-
-
-_LINK_TOKEN = re.compile(r"^(/(?:auth|t)/)[^/?\s]+")
-
-
-class RedactLinkTokens(logging.Filter):
-    """Access log lines keep the route but not the login or test link token."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.args, tuple):
-            record.args = tuple(
-                _LINK_TOKEN.sub(r"\1***", arg) if isinstance(arg, str) else arg
-                for arg in record.args
-            )
-        return True

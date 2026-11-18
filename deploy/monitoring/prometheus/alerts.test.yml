@@ -1,0 +1,285 @@
+# Unit tests for alerts.yml. Run: promtool test rules /etc/prometheus/alerts.test.yml
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # ---- Down alerts ----
+  - name: api down fires after 1m
+    interval: 1m
+    input_series:
+      - series: 'up{job="api"}'
+        values: '1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NvcApiDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: NvcApiDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: api}
+            exp_annotations:
+              summary: "API is down"
+              description: "Prometheus has not been able to scrape the API (api:8000/metrics) for 1 minute. Users cannot upload or fetch jobs. Check the api container: docker compose ps api, docker compose logs api."
+
+  - name: api up does not fire
+    interval: 1m
+    input_series:
+      - series: 'up{job="api"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: NvcApiDown
+        exp_alerts: []
+
+  - name: worker down fires after 2m, not after a one minute blip
+    interval: 1m
+    input_series:
+      - series: 'up{job="worker"}'
+        values: '1 0 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NvcWorkerDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: NvcWorkerDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: worker}
+            exp_annotations:
+              summary: "Build worker is down"
+              description: "Prometheus has not been able to scrape the worker (worker:9101/metrics) for 2 minutes. New jobs stay queued and no maps are built. A running build can take up to 15 minutes, but the metrics endpoint should still answer. Check the worker container logs."
+
+  - name: broker down fires, healthy broker does not
+    interval: 1m
+    input_series:
+      - series: 'up{job="rabbitmq"}'
+        values: '0x6'
+      - series: 'up{job="api"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NvcBrokerDown
+        exp_alerts:
+          - exp_labels: {severity: critical, job: rabbitmq}
+            exp_annotations:
+              summary: "RabbitMQ is down"
+              description: "Prometheus has not been able to scrape RabbitMQ (rabbitmq:15692) for 1 minute. Jobs cannot be queued or picked up. Check the rabbitmq container and its disk space."
+      - eval_time: 3m
+        alertname: NvcApiDown
+        exp_alerts: []
+
+  # ---- HTTP ----
+  - name: error rate fires at 10% of 5xx
+    interval: 1m
+    input_series:
+      - series: 'nvc_http_requests_total{job="api",method="GET",route="/api/jobs/{job_id}",status="200"}'
+        values: '0+90x20'
+      - series: 'nvc_http_requests_total{job="api",method="GET",route="/api/jobs/{job_id}",status="503"}'
+        values: '0+10x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NvcHighErrorRate
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "More than 5% of API answers are server errors"
+              description: "10% of API requests answered with a 5xx status over the last 5 minutes (sustained for 5 minutes). See the HTTP row in the Grafana dashboard 'NVC Maps service' to find the route, then check the api logs."
+
+  - name: error rate does not fire at 1% of 5xx, on 4xx only, or without traffic
+    interval: 1m
+    input_series:
+      - series: 'nvc_http_requests_total{job="api",method="GET",route="/a",status="200"}'
+        values: '0+99x20'
+      - series: 'nvc_http_requests_total{job="api",method="GET",route="/a",status="500"}'
+        values: '0+1x20'
+      - series: 'nvc_http_requests_total{job="api",method="GET",route="/b",status="404"}'
+        values: '0+50x20'
+      # idle counters: traffic is zero, so the division must not fire
+      - series: 'nvc_http_requests_total{job="api",method="GET",route="/idle",status="500"}'
+        values: '5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NvcHighErrorRate
+        exp_alerts: []
+
+  - name: error rate does not fire when there is no traffic at all
+    interval: 1m
+    input_series:
+      - series: 'nvc_http_requests_total{job="api",method="GET",route="/idle",status="500"}'
+        values: '5x20'
+      - series: 'nvc_http_requests_total{job="api",method="GET",route="/idle",status="200"}'
+        values: '5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NvcHighErrorRate
+        exp_alerts: []
+
+  - name: slow api fires when non-upload p95 is above 1s
+    interval: 1m
+    input_series:
+      # all requests take between 1 s and 2.5 s: p95 is about 2.4 s
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="GET",route="/api/jobs/{job_id}",le="0.5"}'
+        values: '0x30'
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="GET",route="/api/jobs/{job_id}",le="1"}'
+        values: '0x30'
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="GET",route="/api/jobs/{job_id}",le="2.5"}'
+        values: '0+60x30'
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="GET",route="/api/jobs/{job_id}",le="+Inf"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: NvcSlowApi
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "API is slow (p95 over 1 s)"
+              description: "The 95th percentile of API latency, excluding uploads, is 2.425s and has been over 1 second for 10 minutes. Look at the latency panel in Grafana, then check CPU and memory of the api container and the database."
+
+  - name: slow api does not fire for fast requests or for slow uploads only
+    interval: 1m
+    input_series:
+      # fast reads
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="GET",route="/api/jobs/{job_id}",le="0.5"}'
+        values: '0+60x30'
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="GET",route="/api/jobs/{job_id}",le="1"}'
+        values: '0+60x30'
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="GET",route="/api/jobs/{job_id}",le="+Inf"}'
+        values: '0+60x30'
+      # very slow uploads, excluded by the rule
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="POST",route="/api/jobs",le="0.5"}'
+        values: '0x30'
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="POST",route="/api/jobs",le="1"}'
+        values: '0x30'
+      - series: 'nvc_http_request_duration_seconds_bucket{job="api",method="POST",route="/api/jobs",le="+Inf"}'
+        values: '0+600x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: NvcSlowApi
+        exp_alerts: []
+
+  # ---- Builds ----
+  - name: service failures fire at 3 in 30 minutes
+    interval: 1m
+    input_series:
+      - series: 'nvc_builds_total{job="worker",status="fail",reason="service_error"}'
+        values: '0 0 0 0 1 1 1 1 2 2 2 2 2'
+      - series: 'nvc_builds_total{job="worker",status="fail",reason="timeout"}'
+        values: '0 0 0 0 0 0 0 0 0 0 0 1 1'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: NvcBuildsFailingOnService
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Builds are failing because of the service, not the input"
+              description: "3 builds failed with reason service_error or timeout in the last 30 minutes. These are not bad user captures: look at the worker logs, free disk space and memory."
+
+  - name: input failures and few service failures do not fire
+    interval: 1m
+    input_series:
+      # many user-input failures
+      - series: 'nvc_builds_total{job="worker",status="fail",reason="no_poses"}'
+        values: '0+5x20'
+      - series: 'nvc_builds_total{job="worker",status="fail",reason="bad_depth"}'
+        values: '0+5x20'
+      # only 2 service failures
+      - series: 'nvc_builds_total{job="worker",status="fail",reason="service_error"}'
+        values: '0 0 0 1 1 1 1 1 2 2 2 2 2 2 2 2 2 2 2 2 2'
+      - series: 'nvc_builds_total{job="worker",status="success",reason="none"}'
+        values: '0+3x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: NvcBuildsFailingOnService
+        exp_alerts: []
+
+  # ---- Queue ----
+  - name: backlog fires after 10 minutes above 10 messages
+    interval: 1m
+    input_series:
+      - series: 'rabbitmq_queue_messages_ready{job="rabbitmq",vhost="/",queue="builds"}'
+        values: '0 0 12x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: NvcQueueBacklog
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: NvcQueueBacklog
+        exp_alerts:
+          - exp_labels: {severity: warning, job: rabbitmq, vhost: "/", queue: builds}
+            exp_annotations:
+              summary: "Build queue is backing up"
+              description: "12 jobs have been waiting in the 'builds' queue for more than 10 minutes. The worker is probably busy with long builds or stuck. Check the worker status and the 'worker busy' panel."
+
+  - name: backlog does not fire at 10 messages or on another queue
+    interval: 1m
+    input_series:
+      - series: 'rabbitmq_queue_messages_ready{job="rabbitmq",vhost="/",queue="builds"}'
+        values: '10x20'
+      - series: 'rabbitmq_queue_messages_ready{job="rabbitmq",vhost="/",queue="other"}'
+        values: '500x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: NvcQueueBacklog
+        exp_alerts: []
+
+  - name: no consumer fires after 2 minutes
+    interval: 1m
+    input_series:
+      - series: 'rabbitmq_queue_consumers{job="rabbitmq",vhost="/",queue="builds"}'
+        values: '1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: NvcNoBuildConsumer
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: NvcNoBuildConsumer
+        exp_alerts:
+          - exp_labels: {severity: critical, job: rabbitmq, vhost: "/", queue: builds}
+            exp_annotations:
+              summary: "Nobody is consuming the build queue"
+              description: "The 'builds' queue has had no consumer for 2 minutes, so queued jobs are not processed. The worker may have crashed or lost its connection to RabbitMQ. Restart the worker and check its logs."
+
+  - name: consumer present does not fire
+    interval: 1m
+    input_series:
+      - series: 'rabbitmq_queue_consumers{job="rabbitmq",vhost="/",queue="builds"}'
+        values: '1x10'
+      - series: 'rabbitmq_queue_consumers{job="rabbitmq",vhost="/",queue="other"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: NvcNoBuildConsumer
+        exp_alerts: []
+
+  # ---- Memory ----
+  - name: high memory fires for the worker only
+    interval: 1m
+    input_series:
+      - series: 'process_resident_memory_bytes{job="worker"}'
+        values: '2000000000x20'
+      - series: 'process_resident_memory_bytes{job="api"}'
+        values: '300000000x20'
+      # prometheus itself is not covered by the rule
+      - series: 'process_resident_memory_bytes{job="prometheus"}'
+        values: '9000000000x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NvcHighMemory
+        exp_alerts:
+          - exp_labels: {severity: warning, job: worker}
+            exp_annotations:
+              summary: "worker process uses a lot of memory"
+              description: "The worker process has used 1.863GiB of resident memory for 10 minutes (limit for this alert is 1.5 GB). This covers the long-running process only; the build child process (up to 6 GB) is not included. A leak is likely, consider restarting the container."
+
+  - name: memory below the limit or a short spike does not fire
+    interval: 1m
+    input_series:
+      - series: 'process_resident_memory_bytes{job="worker"}'
+        values: '1000000000x20'
+      - series: 'process_resident_memory_bytes{job="api"}'
+        values: '300000000x5 2000000000x3 300000000x12'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: NvcHighMemory
+        exp_alerts: []

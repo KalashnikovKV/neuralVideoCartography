@@ -37,6 +37,13 @@ docker compose exec api nvc-service login-link    # one-time browser link for th
 docker compose exec api nvc-service purge         # at once; the worker also runs it daily: captures not opened for 90 days, reviewer workspaces after 7
 ```
 
+The API hands each new job to the worker through RabbitMQ (queue `builds`); Redis caches
+device keys and the job lists the apps poll, and keeps the rate limits shared by all API
+processes. Monitoring runs in the same stack, on localhost only: Grafana http://localhost:3000
+(user `admin`, password `GRAFANA_ADMIN_PASSWORD`), Prometheus :9090, Alertmanager :9093,
+RabbitMQ console :15672. Alerts go to Telegram when `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
+are set (`deploy/monitoring/README.md`).
+
 API and worker share one image (`Dockerfile`) and run as separate containers; the browser client
 has its own image in nvc-walk (nginx, forwards `/api` and `/t/` to the API) and is deployed apart.
 Each finished job also has `frame.jpg` and `frame.json`: the capture photo and its camera in map
@@ -81,8 +88,10 @@ A database volume from before the roles existed is not migrated: `docker compose
 Tests of the service and the schema need a disposable Postgres:
 
 ```bash
-docker compose --profile test up -d db-test
-NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres pytest
+docker compose --profile test up -d db-test redis-test rabbitmq-test
+NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres \
+NVC_TEST_REDIS_URL=redis://127.0.0.1:56379/0 \
+NVC_TEST_RABBITMQ_URL=amqp://test:test@127.0.0.1:55672/%2F pytest
 ```
 
 ## Install
@@ -191,7 +200,14 @@ src/nvc/
 ├── schemas/
 ├── types/
 ├── pipeline.py
-└── cli.py         # nvc build | validate
+├── cli.py         # nvc build | validate
+└── service/       # job service: API, worker, CLI — see docs/backend.md
+    ├── api/           # presentation: create_app, routes/ per resource, errors → HTTP
+    ├── domain/        # business rules: access, pairing, jobs, retention (no HTTP, no SQL)
+    ├── repositories/  # data access: every query, on the ORM entities of models.py
+    ├── models.py      # ORM entities mapped onto the tables described in db.py
+    ├── worker.py      # build worker; build_job.py runs one build in a child process
+    └── security.py, logs.py, bundle.py, storage.py, settings.py, migrate.py, cli.py
 ```
 
 ## Out of scope (this package / diploma)
@@ -201,5 +217,7 @@ Custom depth-model training, photoreal textures, full game, mandatory Unreal dem
 ## Tests
 
 ```bash
-pytest
+pytest                      # pipeline tests; service tests need db-test (see above)
+pytest --cov                # with coverage: fails under 70 % (pyproject.toml), as in CI
+pip-audit --skip-editable   # known advisories in the installed dependencies, as in CI
 ```

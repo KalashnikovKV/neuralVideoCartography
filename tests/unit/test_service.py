@@ -14,12 +14,14 @@ import logging  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import select, text, update  # noqa: E402
 
-from nvc.service import access, bundle, worker  # noqa: E402
-from nvc.service.api import SESSION_COOKIE, create_app  # noqa: E402
+from nvc.service import bundle, worker  # noqa: E402
+from nvc.service.api import SESSION_COOKIE  # noqa: E402
 from nvc.service.bundle import missing_parts  # noqa: E402
 from nvc.service.cli import main  # noqa: E402
 from nvc.service.db import connect, jobs, links, now  # noqa: E402
-from nvc.service.security import RedactLinkTokens  # noqa: E402
+from nvc.service.domain import access  # noqa: E402
+from nvc.service.logs import JsonFormatter, job_context, redact_link_token  # noqa: E402
+from nvc.service.repositories import units_of_work  # noqa: E402
 from nvc.service.settings import Settings  # noqa: E402
 from nvc.service.storage import LocalStore  # noqa: E402
 
@@ -35,22 +37,6 @@ def bundle_bytes(*, depth: bool = True, folder: str = "", salt: str = "") -> byt
     return buffer.getvalue()
 
 
-@pytest.fixture()
-def settings(tmp_path: Path, database_url: str) -> Settings:
-    return Settings(
-        database_url=database_url,
-        storage_dir=tmp_path / "storage",
-        public_url="http://test",
-        web_dir=None,
-        secure_cookies=False,
-    )
-
-
-@pytest.fixture()
-def client(settings: Settings) -> TestClient:
-    return TestClient(create_app(settings), follow_redirects=False)
-
-
 def device(client: TestClient) -> dict[str, str]:
     key = client.post("/api/devices").json()["device_key"]
     return {"Authorization": f"Bearer {key}"}
@@ -58,10 +44,10 @@ def device(client: TestClient) -> dict[str, str]:
 
 def link_token(settings: Settings, phone: dict[str, str]) -> str:
     """A one-time link as the service team issues it (`nvc-service login-link`)."""
-    with connect(settings.database_url).begin() as conn:
-        owner = access.owner_for_device_key(conn, phone["Authorization"].split(" ", 1)[1])
+    with units_of_work(connect(settings.database_url)).begin() as db:
+        owner = access.owner_for_device_key(db, phone["Authorization"].split(" ", 1)[1])
         assert owner is not None
-        return access.create_login_link(conn, owner, settings.login_link_ttl_sec)
+        return access.create_login_link(db, owner, settings.login_link_ttl_sec)
 
 
 def redeem(client: TestClient, token: str):  # noqa: ANN201
@@ -155,7 +141,9 @@ def test_same_capture_after_a_failure_is_built_again(
     assert again.status_code == 201
     assert again.json()["id"] == job_id
     assert again.json()["status"] == "queued" and again.json()["reason"] is None
-    assert worker.claim(connect(settings.database_url)) == job_id
+    engine = connect(settings.database_url)
+    assert worker.next_queued(engine) == job_id
+    assert worker.claim(engine, job_id)
 
 
 def test_one_time_link_signs_in_once_and_only_by_post(
@@ -198,9 +186,9 @@ def test_reviewer_builds_a_sample_capture_in_a_private_workspace(
     phone = device(phone_app)
     private = upload(phone_app, bundle_bytes(salt="private"), phone).json()["id"]
     engine = connect(settings.database_url)
-    with engine.begin() as conn:
-        old = access.replace_test_link(conn)
-        private_capture = conn.execute(
+    with units_of_work(engine).begin() as db:
+        old = access.replace_test_link(db)
+        private_capture = db.execute(
             select(jobs.c.capture_id).where(jobs.c.id == private)
         ).scalar_one()
     sample_zip = Path(settings.storage_dir / "S1.zip")
@@ -245,8 +233,8 @@ def test_reviewer_builds_a_sample_capture_in_a_private_workspace(
     assert other.get(f"/api/jobs/{job['id']}").status_code == 404
 
     # A new reviewer link ends every reviewer session; the old link no longer opens anything.
-    with engine.begin() as conn:
-        new = access.replace_test_link(conn)
+    with units_of_work(engine).begin() as db:
+        new = access.replace_test_link(db)
     assert reviewer.get("/api/jobs").status_code == 401
     assert other.get("/api/jobs").status_code == 401
     fresh = TestClient(client.app, follow_redirects=False)
@@ -300,12 +288,63 @@ def test_security_headers(client: TestClient) -> None:
     assert client.get("/api/docs").status_code == 404
 
 
-def test_access_log_hides_link_tokens() -> None:
-    record = logging.LogRecord(
-        "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s"', ("1.2.3.4", "GET", "/t/secret"), None
-    )
-    RedactLinkTokens().filter(record)
-    assert record.getMessage() == '1.2.3.4 - "GET /t/***"'
+def test_link_tokens_are_kept_out_of_logs() -> None:
+    assert redact_link_token("/t/secret") == "/t/***"
+    assert redact_link_token("/auth/one-time-token") == "/auth/***"
+    assert redact_link_token("/api/jobs/job_1") == "/api/jobs/job_1"
+
+
+def test_log_lines_are_json_with_the_job_and_extra_fields() -> None:
+    record = logging.LogRecord("nvc.worker", logging.INFO, "", 0, "%s done", ("job_1",), None)
+    record.duration_ms = 812
+    with job_context("job_1"):
+        line = json.loads(JsonFormatter().format(record))
+    assert line["level"] == "info" and line["logger"] == "nvc.worker"
+    assert line["message"] == "job_1 done"
+    assert line["job_id"] == "job_1" and line["duration_ms"] == 812
+    assert line["time"].endswith("Z")
+    assert "request_id" not in line
+
+
+def test_every_answer_carries_a_request_id_and_one_log_line(
+    client: TestClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="nvc.api"):
+        answer = client.get("/t/secret-token")
+    generated = answer.headers["x-request-id"]
+    assert len(generated) == 32
+    request_lines = [record for record in caplog.records if record.getMessage() == "request"]
+    assert len(request_lines) == 1
+    line = json.loads(JsonFormatter().format(request_lines[0]))
+    assert line["path"] == "/t/***" and line["method"] == "GET"
+    assert line["status"] == answer.status_code
+    # The test client (httpx) logs its own request; the service's lines never hold the token.
+    service_lines = [
+        JsonFormatter().format(record) for record in caplog.records if record.name.startswith("nvc")
+    ]
+    assert service_lines and not any("secret-token" in text for text in service_lines)
+
+    # nginx passes its own id, so one request can be followed through both.
+    passed = client.get("/api/health", headers={"X-Request-ID": "nginx-0123456789abcdef"})
+    assert passed.headers["x-request-id"] == "nginx-0123456789abcdef"
+    odd = client.get("/api/health", headers={"X-Request-ID": "bad id\n"})
+    assert odd.headers["x-request-id"] != "bad id\n"
+
+
+def test_an_unexpected_error_is_a_json_500_with_the_request_id(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*_: object) -> None:
+        raise RuntimeError("database driver exploded")
+
+    monkeypatch.setattr(access, "owner_for_device_key", broken)
+    with caplog.at_level(logging.ERROR, logger="nvc.api"):
+        answer = client.get("/api/jobs", headers={"Authorization": "Bearer some-key"})
+    assert answer.status_code == 500
+    assert answer.json() == {"detail": "Something went wrong on our side. Try again in a moment."}
+    assert "database driver exploded" not in answer.text
+    [failure] = [record for record in caplog.records if record.getMessage() == "unhandled error"]
+    assert failure.exc_info is not None
 
 
 def fake_package(out: Path) -> None:
@@ -323,8 +362,9 @@ def fake_package(out: Path) -> None:
 def run_queued(settings: Settings, builder) -> str:  # noqa: ANN001
     engine = connect(settings.database_url)
     store = LocalStore(settings.storage_dir / "objects")
-    job_id = worker.claim(engine)
+    job_id = worker.next_queued(engine)
     assert job_id is not None
+    assert worker.claim(engine, job_id)
     return worker.run_job(engine, store, job_id, builder)
 
 
@@ -344,7 +384,7 @@ def test_worker_success_serves_package(
     checked = QualityReport(results=(CriterionResult("Q2", True, True, "12 triangles"),))
     monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: checked)
     assert run_queued(settings, builder) == "success"
-    assert worker.claim(connect(settings.database_url)) is None
+    assert worker.next_queued(connect(settings.database_url)) is None
 
     browser(client, phone)
     job = client.get(f"/api/jobs/{job_id}").json()
@@ -387,7 +427,7 @@ def test_stale_job_is_retried_once_then_failed(client: TestClient, settings: Set
     engine = connect(settings.database_url)
 
     def die_mid_build() -> None:
-        assert worker.claim(engine) == job_id
+        assert worker.claim(engine, job_id)
         with engine.begin() as conn:
             conn.execute(update(jobs).values(started_at=now() - timedelta(hours=1)))
 
@@ -528,7 +568,7 @@ def test_sign_out_ends_the_browser_session(client: TestClient) -> None:
 
 
 def test_codes_qr_texts_and_browsers_are_read_strictly() -> None:
-    from nvc.service import pairing
+    from nvc.service.domain import pairing
 
     assert pairing.read_code(" kq7p-4xhm ") == "KQ7P4XHM"
     assert pairing.read_code("KQ7P-4XH0") is None  # 0 and O are not in the alphabet

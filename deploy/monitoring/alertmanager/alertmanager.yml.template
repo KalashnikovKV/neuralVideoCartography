@@ -1,0 +1,32 @@
+# Alertmanager configuration template. Do not use it directly: start.sh renders
+# it into /tmp/alertmanager.yml. Lines that start with "#TG#" exist only when
+# both TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set; otherwise start.sh
+# deletes them, and the "notify" receiver has no notifiers (alerts are then
+# visible only in the Alertmanager UI and in Grafana).
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: notify
+  group_by: ['alertname']
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: notify
+#TG#    telegram_configs:
+#TG#      - bot_token: '__TELEGRAM_BOT_TOKEN__'
+#TG#        chat_id: __TELEGRAM_CHAT_ID__
+#TG#        parse_mode: HTML
+#TG#        send_resolved: true
+#TG#        message: |-
+#TG#          {{ if eq .Status "firing" }}<b>FIRING ({{ .Alerts.Firing | len }})</b>{{ else }}<b>RESOLVED</b>{{ end }}
+#TG#          {{ range .Alerts.Firing }}
+#TG#          [{{ .Labels.severity }}] <b>{{ .Annotations.summary }}</b>
+#TG#          {{ .Annotations.description }}
+#TG#          {{ end }}{{ if gt (len .Alerts.Resolved) 0 }}
+#TG#          Resolved:{{ range .Alerts.Resolved }}
+#TG#          [{{ .Labels.severity }}] <b>{{ .Annotations.summary }}</b>
+#TG#          {{ .Annotations.description }}
+#TG#          {{ end }}{{ end }}

@@ -24,6 +24,12 @@ class Settings:
     max_upload_bytes: int = 400 * 1024 * 1024
     stale_job_sec: int = 30 * 60
     job_timeout_sec: int = 15 * 60
+    # The build queue (RabbitMQ) and the cache and shared rate limits (Redis). Without a broker
+    # the API cannot hand jobs to a worker; without Redis it neither caches nor shares limits.
+    rabbitmq_url: str | None = None
+    redis_url: str | None = None
+    # The worker serves its Prometheus metrics on this port; the API serves them at /metrics.
+    metrics_port: int = 9101
 
 
 def load_settings() -> Settings:
@@ -40,4 +46,7 @@ def load_settings() -> Settings:
         secure_cookies=public_url.startswith("https://"),
         api_docs=os.environ.get("NVC_API_DOCS") == "1",
         forwarded_allow_ips=os.environ.get("NVC_FORWARDED_ALLOW_IPS", "127.0.0.1"),
+        rabbitmq_url=os.environ.get("NVC_RABBITMQ_URL") or None,
+        redis_url=os.environ.get("NVC_REDIS_URL") or None,
+        metrics_port=int(os.environ.get("NVC_METRICS_PORT", "9101")),
     )

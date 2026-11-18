@@ -21,11 +21,11 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from sqlalchemy import and_, delete, insert, select, update
-from sqlalchemy.engine import Connection
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from nvc.service.db import LINK_PAIR, links, new_token, now, pairings, sessions, token_hash
+from nvc.service.db import LINK_PAIR, new_token, now, token_hash
+from nvc.service.domain.errors import Invalid, NotFound
+from nvc.service.repositories import BrowserSessions, Links, Pairings
 
 # 32 letters and digits without 0, O, 1 and I, so the code is easy to read and to type.
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -37,6 +37,7 @@ CLEANUP_AFTER = timedelta(minutes=10)
 
 PENDING = "pending"
 EXPIRED = "expired"
+WRONG_CODE = "This code is wrong or has expired. Refresh the page on the computer and try again."
 
 
 @dataclass(frozen=True)
@@ -95,112 +96,98 @@ def describe_browser(user_agent: str) -> str:
     return f"{browser} on {system}" if system else browser
 
 
-def start(conn: Connection, browser: str, ttl_sec: int) -> NewPairing:
+def start(db: Session, browser: str, ttl_sec: int) -> NewPairing:
     """A new pairing for the login page; expired ones are cleared on the way."""
     moment = now()
-    conn.execute(delete(pairings).where(pairings.c.expires_at < moment - CLEANUP_AFTER))
+    pairings = Pairings(db)
+    pairings.delete_expired(moment - CLEANUP_AFTER)
     browser_secret, scan_secret = new_token(), new_token()
     expires_at = moment + timedelta(seconds=ttl_sec)
     for _ in range(5):  # a code may, very rarely, repeat a live one
         code = new_code()
-        try:
-            with conn.begin_nested():
-                conn.execute(
-                    insert(pairings).values(
-                        browser_hash=token_hash(browser_secret),
-                        scan_hash=token_hash(scan_secret),
-                        code_hash=token_hash(code),
-                        browser=browser[:80],
-                        created_at=moment,
-                        expires_at=expires_at,
-                    )
-                )
+        added = pairings.add(
+            browser_hash=token_hash(browser_secret),
+            scan_hash=token_hash(scan_secret),
+            code_hash=token_hash(code),
+            browser=browser[:80],
+            created_at=moment,
+            expires_at=expires_at,
+        )
+        if added:
             return NewPairing(browser_secret, f"{QR_PREFIX}{scan_secret}", code, expires_at)
-        except IntegrityError:
-            continue
     raise RuntimeError("could not make a unique pairing code")
 
 
-def find_waiting(conn: Connection, *, scan_secret: str = "", code: str = "") -> Any:
+def find_waiting(db: Session, *, scan_secret: str = "", code: str = "") -> Any:
     """The pairing behind a scanned QR code or a typed code, if it still waits for approval."""
-    if scan_secret:
-        match = pairings.c.scan_hash == token_hash(scan_secret)
-    elif code:
-        match = pairings.c.code_hash == token_hash(code)
-    else:
-        return None
-    return conn.execute(
-        select(pairings.c.id, pairings.c.browser, pairings.c.created_at).where(
-            match, pairings.c.approved_by.is_(None), pairings.c.expires_at > now()
-        )
-    ).first()
-
-
-def approve(conn: Connection, pairing_id: str, owner_id: str) -> bool:
-    """Give a waiting pairing to the phone's owner; False if it expired or was approved."""
-    moment = now()
-    result = conn.execute(
-        update(pairings)
-        .where(
-            pairings.c.id == pairing_id,
-            pairings.c.approved_by.is_(None),
-            pairings.c.expires_at > moment,
-        )
-        .values(approved_by=owner_id, approved_at=moment)
+    return Pairings(db).waiting(
+        now(),
+        scan_hash=token_hash(scan_secret) if scan_secret else "",
+        code_hash=token_hash(code) if code else "",
     )
-    return result.rowcount == 1
 
 
-def claim(conn: Connection, browser_secret: str, session_ttl_sec: int) -> str:
+def waiting_for(db: Session, qr: str | None, code: str | None) -> Any:
+    """The waiting pairing the phone read, by QR text or by typed code (exactly one of them)."""
+    if (qr is None) == (code is None):
+        raise Invalid("Send either the QR code or the typed code.")
+    if qr is not None:
+        secret = read_qr(qr)
+        if secret is None:
+            raise Invalid("This is not an NVC Maps sign-in QR code.")
+        row = find_waiting(db, scan_secret=secret)
+    else:
+        typed = read_code(code or "")
+        if typed is None:
+            raise Invalid("The code has 8 letters and digits, like KQ7P-4XHM.")
+        row = find_waiting(db, code=typed)
+    if row is None:
+        raise NotFound(WRONG_CODE)
+    return row
+
+
+def approve(db: Session, pairing_id: str, owner_id: str) -> bool:
+    """Give a waiting pairing to the phone's owner; False if it expired or was approved."""
+    return Pairings(db).approve(pairing_id, owner_id, now())
+
+
+def approve_waiting(db: Session, qr: str | None, code: str | None, owner_id: str) -> None:
+    """The user agreed on the phone: the computer behind this code gets the phone's maps."""
+    row = waiting_for(db, qr, code)
+    if not approve(db, row.id, owner_id):
+        raise NotFound(WRONG_CODE)
+
+
+def claim(db: Session, browser_secret: str, session_ttl_sec: int) -> str:
     """For the browser that asked: PENDING, EXPIRED or, once approved, a new session token."""
     moment = now()
     browser_hash = token_hash(browser_secret)
-    row = conn.execute(
-        select(pairings).where(pairings.c.browser_hash == browser_hash).with_for_update()
-    ).first()
+    pairings = Pairings(db)
+    row = pairings.lock_for_browser(browser_hash)
     if row is None:
         return EXPIRED
     if row.approved_by is None:
         return PENDING if row.expires_at > moment else EXPIRED
-    conn.execute(delete(pairings).where(pairings.c.id == row.id))
-    if row.approved_at < moment - CLAIM_WINDOW:
+    pairings.delete(row.id)
+    if row.approved_at is None or row.approved_at < moment - CLAIM_WINDOW:
         return EXPIRED
-    conn.execute(
-        insert(links).values(
-            token_hash=browser_hash, owner_id=row.approved_by, kind=LINK_PAIR, created_at=moment
-        )
-    )
+    Links(db).add(browser_hash, row.approved_by, LINK_PAIR, moment)
     session = new_token()
-    conn.execute(
-        insert(sessions).values(
-            token_hash=token_hash(session),
-            link_hash=browser_hash,
-            created_at=moment,
-            expires_at=moment + timedelta(seconds=session_ttl_sec),
-            browser=row.browser,
-        )
+    BrowserSessions(db).add(
+        token_hash(session),
+        browser_hash,
+        moment,
+        moment + timedelta(seconds=session_ttl_sec),
+        browser=row.browser,
     )
     return session
 
 
-def connected(conn: Connection, owner_id: str) -> list[Any]:
+def connected(db: Session, owner_id: str) -> list[Any]:
     """Live browser sessions of an owner, newest first, for the phone's list of computers."""
-    return list(
-        conn.execute(
-            select(sessions.c.id, sessions.c.browser, sessions.c.created_at, sessions.c.expires_at)
-            .select_from(sessions.join(links, sessions.c.link_hash == links.c.token_hash))
-            .where(links.c.owner_id == owner_id, sessions.c.expires_at > now())
-            .order_by(sessions.c.created_at.desc())
-        ).all()
-    )
+    return BrowserSessions(db).live_of(owner_id, now())
 
 
-def disconnect(conn: Connection, owner_id: str, session_id: int) -> bool:
+def disconnect(db: Session, owner_id: str, session_id: int) -> bool:
     """End one of the owner's browser sessions; False if it is not theirs or already gone."""
-    own_links = select(links.c.token_hash).where(links.c.owner_id == owner_id)
-    result = conn.execute(
-        delete(sessions).where(
-            and_(sessions.c.id == session_id, sessions.c.link_hash.in_(own_links))
-        )
-    )
-    return result.rowcount == 1
+    return BrowserSessions(db).end_one_of(owner_id, session_id)

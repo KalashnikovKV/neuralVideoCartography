@@ -8,24 +8,18 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from sqlalchemy import insert, select
 from sqlalchemy.exc import DBAPIError
 
-from nvc.service import access
 from nvc.service.bundle import capture_info, missing_parts, zip_names
-from nvc.service.db import (
-    captures,
-    connect,
-    erasure_requests,
-    erasure_requests_masked,
-    jobs,
-    new_job_id,
-    now,
-)
+from nvc.service.cache import JobLists, cache_for
+from nvc.service.db import connect, new_job_id, now
+from nvc.service.domain import access
+from nvc.service.logs import configure_logging
+from nvc.service.queue import job_queue
+from nvc.service.repositories import ErasureRequests, Jobs, units_of_work
 from nvc.service.settings import load_settings
 from nvc.service.storage import LocalStore
 
@@ -64,14 +58,13 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("erasure-list", help="List erasure requests with masked e-mails")
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+    configure_logging()
     settings = load_settings()
 
     if args.command == "api":
         import uvicorn
 
         from nvc.service.api import create_app
-        from nvc.service.security import RedactLinkTokens
 
         config = uvicorn.Config(
             create_app(settings),
@@ -79,9 +72,11 @@ def main(argv: list[str] | None = None) -> int:
             port=args.port,
             proxy_headers=True,
             forwarded_allow_ips=settings.forwarded_allow_ips,
+            # JSON logs from the root logger; the request line comes from RequestContext,
+            # which also keeps link tokens out of it.
+            log_config=None,
+            access_log=False,
         )
-        # uvicorn configures its loggers in Config(); the filter goes on afterwards.
-        logging.getLogger("uvicorn.access").addFilter(RedactLinkTokens())
         uvicorn.Server(config).run()
         return 0
 
@@ -128,21 +123,16 @@ def main(argv: list[str] | None = None) -> int:
         print("demo data loaded")
         return 0
 
+    units = units_of_work(engine)
     if args.command == "erasure-add":
-        with engine.begin() as conn:
-            request_id = conn.execute(
-                insert(erasure_requests)
-                .values(email=args.email.strip(), job_id=args.job.strip(), received_at=now())
-                .returning(erasure_requests.c.id)
-            ).scalar_one()
+        with units.begin() as db:
+            request_id = ErasureRequests(db).add(args.email.strip(), args.job.strip(), now())
         print(f"erasure request {request_id}: answer within 30 days")
         return 0
 
     if args.command == "erasure-list":
-        with engine.begin() as conn:
-            rows = conn.execute(
-                select(erasure_requests_masked).order_by(erasure_requests_masked.c.received_at)
-            ).all()
+        with units.begin() as db:
+            rows = ErasureRequests(db).masked()
         for row in rows:
             print(f"{row.id}\t{row.state}\t{row.email}\t{row.job_id}\tdue {row.due_at:%Y-%m-%d}")
         return 0
@@ -154,21 +144,21 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "login-link":
-        with engine.begin() as conn:
+        with units.begin() as db:
             if args.key:
-                owner_id = access.owner_for_device_key(conn, args.key)
+                owner_id = access.owner_for_device_key(db, args.key)
                 if owner_id is None:
                     parser.error("unknown device key")
             else:
-                owner_id, key = access.create_device(conn)
+                owner_id, key = access.create_device(db)
                 print(f"device key: {key}")
-            token = access.create_login_link(conn, owner_id, settings.login_link_ttl_sec)
+            token = access.create_login_link(db, owner_id, settings.login_link_ttl_sec)
         print(f"{settings.public_url}/auth/{token}")
         return 0
 
     if args.command == "test-link":
-        with engine.begin() as conn:
-            token = access.replace_test_link(conn)
+        with units.begin() as db:
+            token = access.replace_test_link(db)
         print(f"{settings.public_url}/t/{token}")
         return 0
 
@@ -180,41 +170,31 @@ def main(argv: list[str] | None = None) -> int:
         sha = hashlib.sha256(args.bundle.read_bytes()).hexdigest()
         job_id = new_job_id()
         key = f"captures/{job_id}.zip"
-        with engine.begin() as conn:
-            owner_id = access.reference_owner(conn)
-            same = captures.c.owner_id == owner_id, captures.c.sha256 == sha
-            if conn.execute(select(captures.c.id).where(*same)).first():
+        with units.begin() as db:
+            owner_id = access.reference_owner(db)
+            jobs = Jobs(db)
+            if jobs.has_capture(owner_id, sha):
                 parser.error("this capture is already a reference job")
             store.put(key, args.bundle)
             moment = now()
-            capture_id = conn.execute(
-                insert(captures)
-                .values(
-                    owner_id=owner_id,
-                    sha256=sha,
-                    label=args.label,
-                    note=args.note,
-                    size_bytes=args.bundle.stat().st_size,
-                    storage_key=key,
-                    uploaded_at=moment,
-                    **capture_info(args.bundle),
-                )
-                .returning(captures.c.id)
-            ).scalar_one()
-            conn.execute(
-                insert(jobs).values(
-                    id=job_id,
-                    capture_id=capture_id,
-                    status="queued",
-                    created_at=moment,
-                    last_opened_at=moment,
-                )
+            jobs.add(
+                job_id,
+                moment,
+                owner_id=owner_id,
+                sha256=sha,
+                label=args.label,
+                note=args.note,
+                size_bytes=args.bundle.stat().st_size,
+                storage_key=key,
+                uploaded_at=moment,
+                **capture_info(args.bundle),
             )
+        job_queue(settings.rabbitmq_url).publish(job_id)
         print(job_id)
         return 0
 
     if args.command in ("purge", "erasure-run"):
-        from nvc.service.retention import erase_request, purge_expired
+        from nvc.service.domain.retention import erase_request, purge_expired
 
         try:
             if args.command == "purge":
@@ -223,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
                 deleted = erase_request(engine, store, args.request_id)
         except DBAPIError as exc:
             parser.error(str(exc.orig).splitlines()[0])
+        if deleted.captures:
+            JobLists(cache_for(settings.redis_url)).changed_everywhere()
         print(f"deleted {deleted.captures} captures and {deleted.files} files")
         return 0
 

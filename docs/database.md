@@ -25,7 +25,7 @@ Everything here is created by migrations and scripts in [`db/`](../db):
 | Criterion | Database — transactional (OLTP) |
 | Status | Accepted, 2026-11-11 |
 | DBMS | PostgreSQL 17 |
-| Access from code | SQLAlchemy 2.0 (Core: table definitions and typed queries), driver psycopg 3 |
+| Access from code | SQLAlchemy 2.0 ORM: entities in `models.py` mapped onto the table definitions of `db.py`, all queries in `repositories/`; driver psycopg 3 |
 | Schema versions | Alembic 1.14, migrations with plain SQL in Git |
 | Runs in | Docker Compose locally and in tests; any managed PostgreSQL in production |
 
