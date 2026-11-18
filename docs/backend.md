@@ -275,7 +275,7 @@ with self.units.begin() as db:
 | 6   | API description                               | ✅     | OpenAPI 3.1 from the code; the tables above                                                             |
 | 7   | Global error handling                         | ✅     | `api/errors.py` for domain errors, `logs.RequestContext` for the rest                                    |
 | 8   | Structured logging                            | ✅     | JSON lines with request id or job id (`logs.py`)                                                         |
-| 9   | Production deployment, reachable from outside | ⚠️     | Containers ready (`compose.yaml`, images without secrets); a public host is not set up yet              |
+| 9   | Production deployment, reachable from outside | ✅     | Azure VM, https://nvc-maps.polandcentral.cloudapp.azure.com, Let's Encrypt; `deploy/azure/server.sh`   |
 | 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 214 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` 80 %, fails under 70 % (CI)            |
 | 11  | No paid libraries                             | ✅     | All dependencies are open source                                                                         |
 | 12  | No vulnerable packages                        | ✅     | `pip-audit` clean; runs in CI; floors in `pyproject.toml` close past advisories                          |
@@ -310,7 +310,7 @@ with self.units.begin() as db:
 
 | Requirement                 | Status | Evidence/Notes                                                                                        |
 | --------------------------- | ------ | ----------------------------------------------------------------------------------------------------- |
-| CI/CD with image and deploy | ⚠️     | CI: lint, dependency audit, tests with the coverage gate, image build; no registry push or deploy yet |
+| CI/CD with image and deploy | ⚠️     | CI: lint, audit, tests with the coverage gate, image build; deploy is one command (`server.sh deploy`) of a commit, not triggered by CI: the server runs only when needed |
 | Microservices               | ⚠️     | API, worker and web client run and deploy as separate containers; they share one database            |
 | Asynchronous communication  | ✅     | RabbitMQ queue `builds`: durable, persistent messages with confirms, prefetch 1, ack after outcome   |
 | Caching                     | ✅     | Redis: device keys (1 h), job lists (60 s, versioned invalidation), shared rate-limit windows        |
@@ -326,7 +326,7 @@ with self.units.begin() as db:
 
 | Limitation                                     | Impact                                                    | Potential Solution                                                  |
 | ---------------------------------------------- | --------------------------------------------------------- | ------------------------------------------------------------------- |
-| No public deployment yet                       | The service is shown on a local Docker stack              | A host with Docker and TLS; push images from CI and deploy on green |
+| The server runs only when needed               | Between checks the address does not answer                | `deploy/azure/server.sh start` brings it up in about a minute       |
 | One build at a time per worker, oldest first   | One owner with many jobs delays others                    | More workers; take jobs fairly per owner                            |
 | A device key cannot be revoked                 | A lost phone keeps access to its maps                     | A revoke endpoint that deletes the owner's data                     |
 | Logs are not collected centrally               | Each container's logs are read with `docker compose logs` | Loki or ELK reading the JSON lines                                  |
