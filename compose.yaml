@@ -58,7 +58,9 @@ services:
     ports:
       - "127.0.0.1:15672:15672"
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # The port, not rabbitmq-diagnostics: the CLI runs as root and, on the first start, would
+      # write the Erlang cookie before the server does, which then cannot read it and stops.
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 5672"]
       interval: 5s
       retries: 30
     restart: unless-stopped

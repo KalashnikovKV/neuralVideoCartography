@@ -49,7 +49,7 @@ jobs:
           RABBITMQ_DEFAULT_USER: test
           RABBITMQ_DEFAULT_PASS: test
         options: >-
-          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-cmd "nc -z 127.0.0.1 5672"
           --health-interval 5s
           --health-retries 30
     env:
