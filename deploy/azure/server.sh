@@ -13,7 +13,8 @@
 # Needs the Azure CLI signed in (az login) and the key ~/.ssh/nvc_maps_azure. Only committed
 # code is shipped (git archive of HEAD of this repository and of ../nvc-walk): what runs on
 # the server is always a commit. The server's secrets live in /opt/nvc-maps/.env, created on
-# the first deploy and never copied anywhere.
+# the first deploy; only the Grafana password is the one of the local .env
+# (GRAFANA_ADMIN_PASSWORD), so the same login works here and on the server.
 set -euo pipefail
 
 RESOURCE_GROUP=rg-nvc-maps
@@ -99,7 +100,7 @@ ship() {
 ensure_secrets() {
   on_server "test -f $REMOTE/.env || (umask 077 && {
     for key in POSTGRES_PASSWORD NVC_ADMIN_PASSWORD NVC_APP_PASSWORD NVC_SUPPORT_PASSWORD \
-      RABBITMQ_PASSWORD REDIS_PASSWORD GRAFANA_ADMIN_PASSWORD; do
+      RABBITMQ_PASSWORD REDIS_PASSWORD; do
       echo \"\$key=\$(openssl rand -hex 24)\"
     done
     echo NVC_DOMAIN=$HOST
@@ -107,6 +108,20 @@ ensure_secrets() {
     echo TELEGRAM_BOT_TOKEN=
     echo TELEGRAM_CHAT_ID=
   } > $REMOTE/.env && echo 'secrets created in $REMOTE/.env')"
+}
+
+# The Grafana password of the local .env, written into the server's .env through stdin, so it
+# never appears on a command line.
+sync_grafana_password() {
+  local password
+  password=$(grep -E '^GRAFANA_ADMIN_PASSWORD=' "$REPO/.env" | cut -d= -f2-)
+  if [ -z "$password" ]; then
+    echo "set GRAFANA_ADMIN_PASSWORD in $REPO/.env" >&2
+    return 1
+  fi
+  printf '%s\n' "$password" | on_server "umask 077 && read -r value \
+    && { grep -v '^GRAFANA_ADMIN_PASSWORD=' $REMOTE/.env; echo \"GRAFANA_ADMIN_PASSWORD=\$value\"; } \
+      > $REMOTE/.env.new && mv $REMOTE/.env.new $REMOTE/.env"
 }
 
 deploy() {
@@ -118,9 +133,13 @@ deploy() {
   ship "$REPO" neuralVideoCartography
   ship "$WEB_REPO" nvc-walk
   ensure_secrets
+  sync_grafana_password
   echo "building and starting (the first time takes several minutes)…"
   on_server "cd $REMOTE/neuralVideoCartography && $COMPOSE up -d --build --remove-orphans \
     && docker image prune -f >/dev/null"
+  # Grafana keeps the password of its first start; this makes it the one of the .env again.
+  on_server "cd $REMOTE/neuralVideoCartography && $COMPOSE exec -T grafana \
+    sh -c 'grafana cli admin reset-admin-password \"\$GF_SECURITY_ADMIN_PASSWORD\"' >/dev/null"
   for _ in $(seq 1 60); do
     if curl -fsS -o /dev/null "https://$HOST/api/health"; then
       echo "deployed neuralVideoCartography ${service} and nvc-walk ${web}: https://${HOST}"
@@ -134,7 +153,8 @@ deploy() {
 
 tunnel() {
   allow_my_address
-  echo "Grafana http://localhost:3000 · Prometheus :9090 · Alertmanager :9093 · RabbitMQ :15672"
+  echo "Grafana http://localhost:3000 (admin, GRAFANA_ADMIN_PASSWORD of the local .env)"
+  echo "Prometheus :9090 · Alertmanager :9093 · RabbitMQ :15672"
   echo "(Ctrl+C closes the tunnel)"
   ssh -i "$SSH_KEY" -N -L 3000:localhost:3000 -L 9090:localhost:9090 -L 9093:localhost:9093 \
     -L 15672:localhost:15672 "$SSH_USER@$HOST"
