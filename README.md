@@ -25,7 +25,8 @@ which browser asks and approves (`/api/pairings/inspect`, `/approve`); only the 
 the pairing cookie then gets a session (`/api/pairings/claim`). The phone lists and disconnects
 computers (`/api/computers`). Reviewers open the test link `/t/{token}`: each gets a private
 workspace, picks one of the sample captures recorded with the phone app and builds it
-(`/api/samples`); workspaces are removed after 7 days. OpenAPI: `/api/docs`.
+(`/api/samples`); workspaces are removed after 7 days. OpenAPI: `/api/docs` when the API runs
+with `NVC_API_DOCS=1` (off by default).
 
 ```bash
 cp .env.example .env                              # once: four database passwords (git ignores .env)
@@ -33,7 +34,7 @@ docker compose up --build                         # Postgres → migrations → 
 docker compose exec api nvc-service test-link     # issue / replace the reviewer link (ends open reviewer sessions)
 docker compose exec api nvc-service add-reference /data/S1.zip --label "S1 · Pillow on a sofa" --note "What the reviewer should expect"
 docker compose exec api nvc-service login-link    # one-time browser link for the service team
-docker compose exec api nvc-service purge         # captures not opened for 90 days, reviewer workspaces after 7
+docker compose exec api nvc-service purge         # at once; the worker also runs it daily: captures not opened for 90 days, reviewer workspaces after 7
 ```
 
 API and worker share one image (`Dockerfile`) and run as separate containers; the browser client

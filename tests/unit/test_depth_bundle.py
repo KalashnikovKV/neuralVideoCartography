@@ -132,3 +132,22 @@ def test_resolve_depth_for_timestamps(tmp_path: Path) -> None:
     assert resolved[0] is bundle.frames[0]
     assert resolved[1] is bundle.frames[1]
     assert resolved[2] is None
+
+
+def test_index_may_not_point_outside_the_capture(tmp_path: Path) -> None:
+    capture = tmp_path / "capture"
+    index_path = write_capture(capture, frame_count=2)
+    outside = np.full((HEIGHT, WIDTH), 9.0, dtype="<f4")
+    outside.tofile(tmp_path / "secret.depth")
+    index = json.loads(index_path.read_text())
+    index["frames"][0]["depth_file"] = "../secret.depth"
+    index["frames"][1]["confidence_file"] = str(tmp_path / "secret.depth")
+    index_path.write_text(json.dumps(index))
+
+    bundle = load_depth_bundle(index_path)
+
+    assert bundle is not None
+    # The frame that pointed outside is dropped; the other keeps its depth but not the
+    # confidence file it borrowed from outside.
+    assert [frame.depth_path.name for frame in bundle.frames] == ["000001.depth"]
+    assert bundle.frames[0].confidence_path is None

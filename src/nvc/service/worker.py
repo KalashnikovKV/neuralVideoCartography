@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,6 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.engine import Connection, Engine
 
 from nvc.service.bundle import BundleError, BundleFiles, extract
-from nvc.service.capture_frame import write_capture_frame
 from nvc.service.db import (
     artifact_kinds,
     artifacts,
@@ -39,6 +39,7 @@ from nvc.service.db import (
     jobs,
     now,
 )
+from nvc.service.retention import purge_expired
 from nvc.service.settings import Settings
 from nvc.service.storage import LocalStore
 
@@ -48,6 +49,9 @@ PACKAGE = ("map.glb", "collision.glb", "manifest.json", "bounds.json", "report.j
 
 MAX_ATTEMPTS = 2
 MEMORY_LIMIT_BYTES = 6 * 1024**3
+# Jobs of a worker that died are looked for this often, the retention purge runs daily.
+REQUEUE_EVERY_SEC = 60
+PURGE_EVERY_SEC = 24 * 3600
 
 # Pipeline exception class → failure_reasons.code; the messages live in the database
 # (db/seed/reference.sql), so the phone, the browser and the reports show the same text.
@@ -82,6 +86,15 @@ def _limit_memory() -> None:
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
 
 
+def _child_env() -> dict[str, str]:
+    """The environment of the build without the service's settings.
+
+    The child decodes an uploaded video and parses uploaded JSON; it needs neither the
+    database address with its password nor anything else the service is configured with.
+    """
+    return {key: value for key, value in os.environ.items() if not key.startswith("NVC_")}
+
+
 def subprocess_builder(timeout_sec: int) -> Builder:
     """Run the pipeline in ``nvc.service.build_job``; kill it after ``timeout_sec``."""
 
@@ -94,6 +107,7 @@ def subprocess_builder(timeout_sec: int) -> Builder:
                 command,
                 timeout=timeout_sec,
                 check=False,
+                env=_child_env(),
                 preexec_fn=_limit_memory if sys.platform == "linux" else None,
             )
         except subprocess.TimeoutExpired:
@@ -265,49 +279,61 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
             return "fail"
 
         metrics, warnings = _metrics(out)
-        write_capture_frame(files.video, files.poses, files.metadata, out)
         with zipfile.ZipFile(out / "package.zip", "w", zipfile.ZIP_DEFLATED) as package:
             for name in PACKAGE:
                 package.write(out / name, name)
-        stored = []
-        for path in sorted(out.iterdir()):
-            if path.is_file() and path.name in kinds:
-                key = f"packages/{job_id}/{path.name}"
-                store.put(key, path)
-                stored.append(
-                    {
-                        "job_id": job_id,
-                        "kind": path.name,
-                        "storage_key": key,
-                        "size_bytes": path.stat().st_size,
-                        "sha256": _sha256(path),
-                        "created_at": now(),
-                    }
-                )
-        with engine.begin() as conn:
-            conn.execute(insert(job_metrics).values(job_id=job_id, **metrics))
-            if warnings:
-                conn.execute(
-                    insert(job_warnings),
-                    [
-                        {"job_id": job_id, "position": index, "message": text}
-                        for index, text in enumerate(warnings)
-                    ],
-                )
-            _save_checks(conn, job_id, quality.results)
-            conn.execute(insert(artifacts), stored)
-            _finish(conn, job_id, status="success", method=method)
+        try:
+            stored = []
+            for path in sorted(out.iterdir()):
+                if path.is_file() and path.name in kinds:
+                    key = f"packages/{job_id}/{path.name}"
+                    store.put(key, path)
+                    stored.append(
+                        {
+                            "job_id": job_id,
+                            "kind": path.name,
+                            "storage_key": key,
+                            "size_bytes": path.stat().st_size,
+                            "sha256": _sha256(path),
+                            "created_at": now(),
+                        }
+                    )
+            with engine.begin() as conn:
+                conn.execute(insert(job_metrics).values(job_id=job_id, **metrics))
+                if warnings:
+                    conn.execute(
+                        insert(job_warnings),
+                        [
+                            {"job_id": job_id, "position": index, "message": text}
+                            for index, text in enumerate(warnings)
+                        ],
+                    )
+                _save_checks(conn, job_id, quality.results)
+                conn.execute(insert(artifacts), stored)
+                _finish(conn, job_id, status="success", method=method)
+        except Exception:
+            # The job was erased or purged while it was being built, or the database failed:
+            # no row points at these files, so they must not stay in the store.
+            store.delete_prefix(f"packages/{job_id}")
+            raise
         return "success"
 
 
 def run_forever(settings: Settings, engine: Engine, poll_sec: float = 2.0) -> None:
     store = LocalStore(settings.storage_dir / "objects")
     build = subprocess_builder(settings.job_timeout_sec)
-    stale = requeue_stale(engine, settings.stale_job_sec)
-    if stale:
-        log.warning("requeued %d stale jobs", stale)
     log.info("worker ready")
+    next_requeue = next_purge = time.monotonic()
     while True:
+        moment = time.monotonic()
+        if moment >= next_requeue:
+            stale = requeue_stale(engine, settings.stale_job_sec)
+            if stale:
+                log.warning("requeued %d stale jobs", stale)
+            next_requeue = moment + REQUEUE_EVERY_SEC
+        if moment >= next_purge:
+            _purge(engine, store, settings.retention_days)
+            next_purge = moment + PURGE_EVERY_SEC
         job_id = claim(engine)
         if job_id is None:
             time.sleep(poll_sec)
@@ -321,3 +347,13 @@ def run_forever(settings: Settings, engine: Engine, poll_sec: float = 2.0) -> No
             fail(engine, job_id, SERVICE_ERROR, str(exc))
             status = "fail"
         log.info("%s %s in %.0f s", job_id, status, time.monotonic() - started)
+
+
+def _purge(engine: Engine, store: LocalStore, retention_days: int) -> None:
+    """The daily retention purge; a failure is logged and tried again the next day."""
+    try:
+        deleted = purge_expired(engine, store, retention_days)
+    except Exception:  # noqa: BLE001 - the purge must not stop the builds
+        log.exception("retention purge failed")
+        return
+    log.info("retention purge: %d captures, %d files", deleted.captures, deleted.files)

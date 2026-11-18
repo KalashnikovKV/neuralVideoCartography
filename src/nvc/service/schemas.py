@@ -89,7 +89,8 @@ class Computer(BaseModel):
 
 
 class RedeemLink(BaseModel):
-    token: str
+    # Link tokens are 43 characters; anything far longer is not a token.
+    token: str = Field(max_length=200)
 
 
 class BundleProblem(BaseModel):

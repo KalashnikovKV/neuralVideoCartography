@@ -1,18 +1,26 @@
-"""HTTP hardening: body size limit, Origin check, security headers, rate limits, log redaction."""
+"""HTTP hardening: body size limits, anonymous upload refusal, Origin check, security
+headers, rate limits, log redaction."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import re
 import threading
 import time
 from collections import deque
+from http.cookies import CookieError, SimpleCookie
 from urllib.parse import urlsplit
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+# Every write but the capture upload is a small JSON object; 64 KB is far above any of them.
+MAX_JSON_BODY_BYTES = 64 * 1024
+UPLOAD_TOO_LARGE = "The capture file is larger than 400 MB."
+BODY_TOO_LARGE = "The request is too large."
 
 # The SPA: Rapier instantiates its embedded wasm, GLTFLoader may create blob: URLs.
 SPA_CSP = (
@@ -48,17 +56,31 @@ class _BodyTooLarge(Exception):
 
 
 class GuardMiddleware:
-    """Rejects cross-site writes and oversized bodies before any parsing.
+    """Rejects cross-site writes, anonymous uploads and oversized bodies before any parsing.
 
-    Starlette spools a multipart upload to disk before the route runs, so the size limit
-    has to sit here: a declared Content-Length is checked up front, a streamed body is
-    counted as it arrives. Requests without an Origin header (the phone app) pass the
-    Origin check; browsers always send it on POST.
+    Starlette spools a multipart upload to disk and FastAPI parses a JSON body before the route
+    and its rate limits run, so the limits have to sit here: a declared Content-Length is
+    checked up front, a streamed body is counted as it arrives. Only the upload route may send
+    a capture; every other write is a few hundred bytes of JSON. An upload without a device key
+    or a session cookie is refused before a byte of it is read. Requests without an Origin
+    header (the phone app) pass the Origin check; browsers always send it on POST.
     """
 
-    def __init__(self, app: ASGIApp, *, allowed_origin: str, max_body_bytes: int) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        allowed_origin: str,
+        upload_path: str,
+        max_upload_bytes: int,
+        session_cookie: str,
+        max_body_bytes: int = MAX_JSON_BODY_BYTES,
+    ) -> None:
         self.app = app
         self.allowed_origin = allowed_origin
+        self.upload_path = upload_path
+        self.max_upload_bytes = max_upload_bytes
+        self.session_cookie = session_cookie
         self.max_body_bytes = max_body_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -66,40 +88,67 @@ class GuardMiddleware:
             await self.app(scope, receive, send)
             return
         headers = {
-            key.decode("latin-1"): value.decode("latin-1") for key, value in scope["headers"]
+            key.decode("latin-1").lower(): value.decode("latin-1")
+            for key, value in scope["headers"]
         }
         origin = headers.get("origin")
         if origin is not None and origin != self.allowed_origin:
             await _reject(send, 403, "A request from another site was rejected.")
             return
+        upload = scope["method"] == "POST" and scope["path"] == self.upload_path
+        if upload and not self._has_credentials(headers):
+            await _reject(send, 401, "Sign in to add a capture.")
+            return
+        limit, too_large = (
+            (self.max_upload_bytes, UPLOAD_TOO_LARGE)
+            if upload
+            else (self.max_body_bytes, BODY_TOO_LARGE)
+        )
         declared = headers.get("content-length")
-        if declared is not None and declared.isdigit() and int(declared) > self.max_body_bytes:
-            await _reject(send, 413, "The capture file is larger than 400 MB.")
+        if declared is not None and declared.isdigit() and int(declared) > limit:
+            await _reject(send, 413, too_large)
             return
 
         received = 0
+        started = False
+        rejected = False
 
         async def counted() -> Message:
-            nonlocal received
+            nonlocal received, rejected
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_body_bytes:
+                if received > limit:
+                    # FastAPI turns an error while it reads the body into its own 400, so the
+                    # 413 is sent from here and whatever the app answers after it is dropped.
+                    if not started and not rejected:
+                        rejected = True
+                        await _reject(send, 413, too_large)
                     raise _BodyTooLarge
             return message
 
-        started = False
-
         async def tracked_send(message: Message) -> None:
             nonlocal started
+            if rejected:
+                return
             started = started or message["type"] == "http.response.start"
             await send(message)
 
         try:
             await self.app(scope, counted, tracked_send)
         except _BodyTooLarge:
-            if not started:
-                await _reject(send, 413, "The capture file is larger than 400 MB.")
+            pass
+
+    def _has_credentials(self, headers: dict[str, str]) -> bool:
+        """A device key or a session cookie is present; whether it is valid the route decides."""
+        if headers.get("authorization", "").startswith("Bearer "):
+            return True
+        cookies = SimpleCookie()
+        try:
+            cookies.load(headers.get("cookie", ""))
+        except CookieError:
+            return False
+        return self.session_cookie in cookies
 
 
 class SecurityHeadersMiddleware:
@@ -139,17 +188,24 @@ class SecurityHeadersMiddleware:
 
 
 class RateLimiter:
-    """Sliding-window counter per key, in process memory (one API process per deployment)."""
+    """Sliding-window counter per key, in process memory (one API process per deployment).
+
+    Keys whose window has passed are swept once per window, so a stream of new addresses
+    does not grow the table without end.
+    """
 
     def __init__(self, limit: int, window_sec: float) -> None:
         self.limit = limit
         self.window_sec = window_sec
         self._hits: dict[str, deque[float]] = {}
         self._lock = threading.Lock()
+        self._swept_at = time.monotonic()
 
     def allow(self, key: str) -> bool:
         moment = time.monotonic()
         with self._lock:
+            if moment - self._swept_at >= self.window_sec:
+                self._sweep(moment)
             hits = self._hits.setdefault(key, deque())
             while hits and hits[0] <= moment - self.window_sec:
                 hits.popleft()
@@ -157,6 +213,28 @@ class RateLimiter:
                 return False
             hits.append(moment)
             return True
+
+    def _sweep(self, moment: float) -> None:
+        cutoff = moment - self.window_sec
+        for key in [key for key, hits in self._hits.items() if not hits or hits[-1] <= cutoff]:
+            del self._hits[key]
+        self._swept_at = moment
+
+    def __len__(self) -> int:
+        return len(self._hits)
+
+
+def client_key(host: str | None) -> str:
+    """Rate-limit key of an address: an IPv6 client owns a whole /64, so the /64 is the key."""
+    if not host:
+        return "unknown"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return host
 
 
 _LINK_TOKEN = re.compile(r"^(/(?:auth|t)/)[^/?\s]+")

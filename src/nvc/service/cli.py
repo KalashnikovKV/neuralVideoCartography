@@ -10,8 +10,9 @@ import argparse
 import hashlib
 import logging
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from sqlalchemy import insert, select, text
+from sqlalchemy import insert, select
 from sqlalchemy.exc import DBAPIError
 
 from nvc.service import access
@@ -27,6 +28,8 @@ from nvc.service.db import (
 )
 from nvc.service.settings import load_settings
 from nvc.service.storage import LocalStore
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -118,6 +121,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "seed-demo":
         from nvc.service.migrate import DB_DIR, run_sql_file
 
+        # The demo rows carry fixed device keys and a live session: never on a real address.
+        if urlsplit(settings.public_url).hostname not in LOCAL_HOSTS:
+            parser.error(f"seed-demo runs only on a local stack, not on {settings.public_url}")
         run_sql_file(engine, DB_DIR / "seed" / "demo.sql")
         print("demo data loaded")
         return 0
@@ -208,22 +214,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command in ("purge", "erasure-run"):
-        # The database decides what to delete and returns the object-store keys; the files
-        # go after the commit, so a failed delete leaves files, never rows without files.
+        from nvc.service.retention import erase_request, purge_expired
+
         try:
-            with engine.begin() as conn:
-                if args.command == "purge":
-                    query = text("SELECT * FROM purge_expired(:days)")
-                    rows = conn.execute(query, {"days": settings.retention_days}).all()
-                else:
-                    query = text("SELECT * FROM erase_job_data(:request)")
-                    rows = conn.execute(query, {"request": args.request_id}).all()
+            if args.command == "purge":
+                deleted = purge_expired(engine, store, settings.retention_days)
+            else:
+                deleted = erase_request(engine, store, args.request_id)
         except DBAPIError as exc:
             parser.error(str(exc.orig).splitlines()[0])
-        for row in rows:
-            store.delete_prefix(row.file_key)
-        removed = len({row.removed_capture for row in rows})
-        print(f"deleted {removed} captures and {len(rows)} files")
+        print(f"deleted {deleted.captures} captures and {deleted.files} files")
         return 0
 
     return 1

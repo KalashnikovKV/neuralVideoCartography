@@ -212,7 +212,11 @@ def test_reviewer_builds_a_sample_capture_in_a_private_workspace(
 
     reviewer = client
     assert reviewer.get(f"/t/{old}").headers["location"] == "/maps"
-    assert reviewer.get("/api/session").json() == {"kind": "guest", "can_upload": True}
+    assert reviewer.get("/api/session").json() == {"kind": "guest", "can_upload": False}
+    # A reviewer builds only our samples: an own capture is refused, whatever the page shows.
+    refused = upload(reviewer, bundle_bytes(salt="reviewer"))
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "Captures are added from the NVC Maps app on a phone."
     assert reviewer.get("/api/jobs").json() == []
     samples = reviewer.get("/api/samples").json()
     assert [(item["label"], item["note"], item["job_id"]) for item in samples] == [
@@ -537,3 +541,178 @@ def test_codes_qr_texts_and_browsers_are_read_strictly() -> None:
     safari = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Safari/605.1"
     assert pairing.describe_browser(safari) == "Safari on iOS"
     assert pairing.show_code("KQ7P4XHM") == "KQ7P-4XHM"
+
+
+# --- Hardening from the security review ---------------------------------------------------
+
+
+def test_small_requests_are_capped_before_parsing(client: TestClient) -> None:
+    # 400 MB of JSON would be parsed into gigabytes before the route and its rate limit run.
+    response = client.post(
+        "/api/auth/redeem",
+        content=b"{}",
+        headers={"Content-Type": "application/json", "Content-Length": str(64 * 1024 + 1)},
+    )
+    assert response.status_code == 413
+    assert response.json() == {"detail": "The request is too large."}
+    # A body that comes in pieces is counted as it arrives.
+    streamed = client.post(
+        "/api/auth/redeem",
+        content=iter([b'{"token": "', b"x" * (64 * 1024), b'"}']),
+        headers={"Content-Type": "application/json"},
+    )
+    assert streamed.status_code == 413
+    assert client.post("/api/auth/redeem", json={"token": "x" * 201}).status_code == 422
+
+
+def test_anonymous_upload_is_refused_before_it_is_read(client: TestClient) -> None:
+    response = upload(client, bundle_bytes())
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Sign in to add a capture."}
+    # A credential only gets the upload as far as the route, which still checks it.
+    forged = upload(client, bundle_bytes(), {"Authorization": "Bearer not-a-key"})
+    assert forged.status_code == 401
+    client.cookies.set(SESSION_COOKIE, "not-a-session")
+    assert upload(client, bundle_bytes()).status_code == 401
+
+
+def test_huge_zip_directory_is_refused_before_zipfile_reads_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "capture.zip"
+    path.write_bytes(bundle_bytes())
+    assert bundle.zip_names(path)  # within the bounds
+
+    monkeypatch.setattr(bundle, "MAX_RAW_ENTRIES", 3)
+    opened: list[Path] = []
+    monkeypatch.setattr(bundle.zipfile, "ZipFile", lambda *args, **kw: opened.append(args[0]))
+    with pytest.raises(bundle.BundleError, match="more than 5000 files"):
+        bundle.zip_names(path)
+    assert opened == []
+
+
+def test_zip64_directory_counts_are_read_from_the_zip64_record(tmp_path: Path) -> None:
+    import struct
+
+    # Only directory records, as a zip of millions of empty entries would end.
+    zip64_record = b"PK\x06\x06" + struct.pack("<QHHIIQQQQ", 44, 45, 45, 0, 0, 30_000, 30_000, 1, 0)
+    locator = b"PK\x06\x07" + struct.pack("<IQI", 0, 0, 1)
+    end = b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    path = tmp_path / "huge.zip"
+    path.write_bytes(zip64_record + locator + end)
+
+    with pytest.raises(bundle.BundleError, match="more than 5000 files"):
+        bundle.zip_names(path)
+
+
+def test_a_file_that_is_not_a_zip_is_still_named_so(tmp_path: Path) -> None:
+    path = tmp_path / "notes.zip"
+    path.write_bytes(b"plain text")
+    with pytest.raises(bundle.BundleError, match="not a zip archive"):
+        bundle.zip_names(path)
+
+
+def test_rate_limiter_forgets_idle_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    from nvc.service import security
+
+    clock = [1000.0]
+    monkeypatch.setattr(security.time, "monotonic", lambda: clock[0])
+    limiter = security.RateLimiter(limit=1, window_sec=60)
+    for host in range(500):
+        assert limiter.allow(f"10.0.0.{host}")
+    assert not limiter.allow("10.0.0.1")
+    assert len(limiter) == 500
+
+    clock[0] += 61
+    assert limiter.allow("10.0.0.1")
+    assert len(limiter) == 1
+
+
+def test_ipv6_clients_are_limited_per_64_network() -> None:
+    from nvc.service.security import client_key
+
+    assert client_key("2001:db8:1:2:aaaa::1") == client_key("2001:db8:1:2:bbbb::9")
+    assert client_key("2001:db8:1:2:aaaa::1") == "2001:db8:1:2::/64"
+    assert client_key("2001:db8:1:3::1") != client_key("2001:db8:1:2::1")
+    assert client_key("203.0.113.7") == "203.0.113.7"
+    assert client_key("testclient") == "testclient"
+    assert client_key(None) == "unknown"
+
+
+def test_the_build_gets_no_service_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NVC_DATABASE_URL", "postgresql://nvc_app:secret@db/nvc")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    env = worker._child_env()
+    assert "NVC_DATABASE_URL" not in env
+    assert env["PATH"] == "/usr/bin"
+
+
+def test_build_job_writes_the_capture_photo_after_the_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import nvc.pipeline
+    import nvc.service.capture_frame
+    from nvc.service import build_job
+
+    calls: list[str] = []
+    monkeypatch.setattr(nvc.pipeline, "build_map", lambda *a, **kw: calls.append("package"))
+    monkeypatch.setattr(
+        nvc.service.capture_frame,
+        "write_capture_frame",
+        lambda video, poses, metadata, out: calls.append(f"photo {out.name}"),
+    )
+    outcome = tmp_path / "outcome.json"
+    files = [str(tmp_path / name) for name in ("v.mp4", "p.json", "m.json", "out")]
+    build_job.main([*files, str(outcome)])
+
+    assert calls == ["package", "photo out"]
+    assert json.loads(outcome.read_text()) == {"error": None}
+
+
+def test_package_files_go_when_the_job_cannot_be_recorded(
+    client: TestClient, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = upload(client, bundle_bytes(), device(client)).json()["id"]
+
+    def builder(_: bundle.BundleFiles, out: Path) -> worker.BuildOutcome:
+        fake_package(out)
+        return worker.BuildOutcome()
+
+    import nvc.quality
+    from nvc.quality import QualityReport
+
+    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: QualityReport(results=()))
+
+    def erased_meanwhile(*_: object, **__: object) -> None:
+        raise RuntimeError("the job row is gone")
+
+    monkeypatch.setattr(worker, "_finish", erased_meanwhile)
+    with pytest.raises(RuntimeError):
+        run_queued(settings, builder)
+    assert not (settings.storage_dir / "objects" / "packages" / job_id).exists()
+
+
+def test_demo_data_is_refused_on_a_real_address(
+    database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NVC_DATABASE_URL", database_url)
+    monkeypatch.setenv("NVC_PUBLIC_URL", "https://maps.example.com")
+    with pytest.raises(SystemExit) as stopped:
+        main(["seed-demo"])
+    assert stopped.value.code == 2
+
+
+def test_active_job_cap_holds_for_requests_that_arrive_together(
+    client: TestClient, settings: Settings
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    phone = device(client)
+    bundles = [bundle_bytes(salt=str(index)) for index in range(6)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        codes = sorted(pool.map(lambda data: upload(client, data, phone).status_code, bundles))
+    assert codes.count(201) == 3
+    assert codes.count(429) == 3
+    with connect(settings.database_url).begin() as conn:
+        queued = conn.execute(select(jobs.c.id).where(jobs.c.status == "queued")).all()
+    assert len(queued) == 3

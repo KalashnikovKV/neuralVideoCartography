@@ -7,6 +7,7 @@ produces. The browser runs the same composition check before upload.
 from __future__ import annotations
 
 import json
+import struct
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -14,6 +15,16 @@ from pathlib import Path, PurePosixPath
 MAX_ENTRIES = 5_000
 MAX_METADATA_BYTES = 1024 * 1024
 MAX_UNPACKED_BYTES = 2 * 1024**3
+# The central directory is read before anything else. A macOS archive doubles its entries
+# with __MACOSX/ files, so the raw count may be well above MAX_ENTRIES; these bounds only
+# stop a file made of nothing but directory entries.
+MAX_RAW_ENTRIES = 4 * MAX_ENTRIES
+MAX_DIRECTORY_BYTES = 8 * 1024 * 1024
+_END_RECORD = b"PK\x05\x06"
+_END_RECORD_SIZE = 22
+_ZIP64_LOCATOR = b"PK\x06\x07"
+_ZIP64_LOCATOR_SIZE = 20
+_ZIP64_RECORD = b"PK\x06\x06"
 
 PARTS = {
     "video": "video",
@@ -56,6 +67,39 @@ def missing_parts(names: list[str]) -> list[str]:
     return [PARTS[part] for part, ok in found.items() if not ok]
 
 
+def _check_directory(path: Path) -> None:
+    """Refuse a zip whose central directory alone is huge, before zipfile reads it.
+
+    zipfile makes one object per entry before the entries can be counted, so a 400 MB file of
+    nothing but directory entries would take gigabytes of memory. The end record states the
+    count and the size of the directory; a file without one is left for zipfile to refuse.
+    """
+    size = path.stat().st_size
+    with path.open("rb") as handle:
+        tail_size = min(size, _END_RECORD_SIZE + 0xFFFF)
+        handle.seek(size - tail_size)
+        tail = handle.read(tail_size)
+        at = tail.rfind(_END_RECORD)
+        if at < 0 or len(tail) - at < _END_RECORD_SIZE:
+            return
+        entries, directory = struct.unpack_from("<HI", tail, at + 10)
+        locator = at - _ZIP64_LOCATOR_SIZE
+        if (entries == 0xFFFF or directory == 0xFFFFFFFF) and locator >= 0:
+            if tail[locator : locator + 4] == _ZIP64_LOCATOR:
+                (record,) = struct.unpack_from("<Q", tail, locator + 8)
+                handle.seek(record)
+                head = handle.read(56)
+                if head[:4] == _ZIP64_RECORD and len(head) == 56:
+                    entries, directory = struct.unpack_from("<QQ", head, 32)
+    if entries > MAX_RAW_ENTRIES or directory > MAX_DIRECTORY_BYTES:
+        raise BundleError(f"The capture has more than {MAX_ENTRIES} files.")
+
+
+def _open(path: Path) -> zipfile.ZipFile:
+    _check_directory(path)
+    return zipfile.ZipFile(path)
+
+
 def _checked_entries(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     """Entries to unpack, refusing zip bombs before a single byte is written."""
     entries = [info for info in archive.infolist() if not info.filename.startswith("__MACOSX/")]
@@ -69,7 +113,7 @@ def _checked_entries(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
 def zip_names(path: Path) -> list[str]:
     """Entry names of a bundle within the size limits; BundleError for anything else."""
     try:
-        with zipfile.ZipFile(path) as archive:
+        with _open(path) as archive:
             return [info.filename for info in _checked_entries(archive)]
     except zipfile.BadZipFile as exc:
         raise BundleError("This file is not a zip archive.") from exc
@@ -77,7 +121,7 @@ def zip_names(path: Path) -> list[str]:
 
 def extract(path: Path, destination: Path) -> BundleFiles:
     """Unpack the bundle and return the pipeline inputs inside it."""
-    with zipfile.ZipFile(path) as archive:
+    with _open(path) as archive:
         entries = _checked_entries(archive)
         names = [info.filename for info in entries]
         root = destination.resolve()
@@ -104,7 +148,7 @@ def capture_info(path: Path) -> dict[str, float | int | None]:
 
     Read from ``metadata.json`` inside the zip; a value the bundle does not state is None.
     """
-    with zipfile.ZipFile(path) as archive:
+    with _open(path) as archive:
         names = [info.filename for info in _checked_entries(archive) if not info.is_dir()]
         base = _base(names)
         try:

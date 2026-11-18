@@ -31,6 +31,7 @@ from nvc.service.db import (
     ACTIVE_STATUSES,
     FAULT_SERVICE,
     LINK_ONCE,
+    OWNER_DEVICE,
     OWNER_GUEST,
     OWNER_REFERENCE,
     artifact_kinds,
@@ -49,6 +50,7 @@ from nvc.service.security import (
     GuardMiddleware,
     RateLimiter,
     SecurityHeadersMiddleware,
+    client_key,
     origin_of,
 )
 from nvc.service.settings import Settings, load_settings
@@ -58,6 +60,7 @@ SESSION_COOKIE = "nvc_session"
 PAIRING_COOKIE = "nvc_pairing"
 WRONG_CODE = "This code is wrong or has expired. Refresh the page on the computer and try again."
 MAX_ACTIVE_JOBS = 3
+BUSY = "Three maps are already being built. Wait until one finishes."
 TOO_MANY: dict[int | str, dict[str, Any]] = {
     429: {"model": schemas.Problem, "description": "Rate limit or active job quota"}
 }
@@ -107,6 +110,25 @@ def job_out(row: Any) -> schemas.Job:
     )
 
 
+class _Busy(Exception):
+    """The owner reached MAX_ACTIVE_JOBS while the request was being handled."""
+
+
+def active_jobs(conn: Any, owner_id: str, *, lock: bool = False) -> int:
+    """Jobs of the owner that are queued or being built.
+
+    With ``lock`` the owner row is locked first, so two requests of one phone that arrive
+    together cannot both pass the cap; the second waits and counts the first one's job.
+    """
+    if lock:
+        conn.execute(select(owners.c.id).where(owners.c.id == owner_id).with_for_update())
+    return conn.execute(
+        select(func.count())
+        .select_from(jobs.join(captures, jobs.c.capture_id == captures.c.id))
+        .where(captures.c.owner_id == owner_id, jobs.c.status.in_(ACTIVE_STATUSES))
+    ).scalar_one()
+
+
 def job_row(job_id: str) -> Any:
     return select(job_status_view).where(job_status_view.c.job_id == job_id)
 
@@ -144,7 +166,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(
         GuardMiddleware,
         allowed_origin=origin_of(settings.public_url),
-        max_body_bytes=settings.max_upload_bytes + 1024 * 1024,
+        upload_path="/api/jobs",
+        # The multipart envelope around the zip is a few hundred bytes; 1 MB is plenty.
+        max_upload_bytes=settings.max_upload_bytes + 1024 * 1024,
+        session_cookie=SESSION_COOKIE,
     )
 
     limits = {
@@ -162,7 +187,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(429, "Too many requests. Try again in a few minutes.")
 
     def client_ip(request: Request) -> str:
-        return request.client.host if request.client else "unknown"
+        return client_key(request.client.host if request.client else None)
 
     def caller(
         request: Request,
@@ -382,7 +407,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/session", responses=UNAUTHORIZED)
     def session_info(who: Caller = Depends(caller)) -> schemas.Session:
         kind = cast(Literal["device", "reference", "guest"], who.kind)
-        return schemas.Session(kind=kind, can_upload=who.kind != OWNER_REFERENCE)
+        return schemas.Session(kind=kind, can_upload=who.kind == OWNER_DEVICE)
 
     @app.delete("/api/session", status_code=204, response_class=Response)
     def sign_out(request: Request) -> Response:
@@ -401,7 +426,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         responses={
             200: {"model": schemas.Job, "description": "The same bundle was sent before"},
             400: {"model": schemas.BundleRejected, "description": "Bundle lacks parts"},
-            403: {"model": schemas.Problem, "description": "Test link sessions cannot upload"},
+            403: {"model": schemas.Problem, "description": "Only a phone session adds captures"},
             413: {"model": schemas.Problem, "description": "Bundle is too large"},
             **UNAUTHORIZED,
             **TOO_MANY,
@@ -415,17 +440,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         The same bundle again returns the existing job; after a service error it queues that job
         again. A capture that failed on its own merits keeps its reason: it needs a new capture.
         """
-        if who.kind == OWNER_REFERENCE:
-            raise HTTPException(403, "Sample maps are read-only: you cannot add captures here.")
+        # Only a phone adds captures: reviewers build our samples, the reference set is fixed.
+        if who.kind != OWNER_DEVICE:
+            raise HTTPException(403, "Captures are added from the NVC Maps app on a phone.")
         throttle("uploads", who.owner_id)
         with engine.begin() as conn:
-            active = conn.execute(
-                select(func.count())
-                .select_from(jobs.join(captures, jobs.c.capture_id == captures.c.id))
-                .where(captures.c.owner_id == who.owner_id, jobs.c.status.in_(ACTIVE_STATUSES))
-            ).scalar_one()
+            active = active_jobs(conn, who.owner_id)
         if active >= MAX_ACTIVE_JOBS:
-            raise HTTPException(429, "Three maps are already being built. Wait until one finishes.")
+            raise HTTPException(429, BUSY)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bundle.zip"
             digest = hashlib.sha256()
@@ -484,6 +506,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         moment = now()
         try:
             with engine.begin() as conn:
+                if active_jobs(conn, who.owner_id, lock=True) >= MAX_ACTIVE_JOBS:
+                    raise _Busy
                 capture_id = conn.execute(
                     insert(captures)
                     .values(
@@ -506,6 +530,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                 )
                 row = conn.execute(job_row(job_id)).one()
+        except _Busy:
+            store.delete_prefix(key)
+            raise HTTPException(429, BUSY) from None
         except IntegrityError:
             # The same capture arrived twice at once: the other request created the job.
             store.delete_prefix(key)
@@ -641,19 +668,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if sample.job_id is not None:
                 response.status_code = 200
                 return job_out(conn.execute(job_row(sample.job_id)).one())
-            active = conn.execute(
-                select(func.count())
-                .select_from(jobs.join(captures, jobs.c.capture_id == captures.c.id))
-                .where(captures.c.owner_id == who.owner_id, jobs.c.status.in_(ACTIVE_STATUSES))
-            ).scalar_one()
+            active = active_jobs(conn, who.owner_id)
         if active >= MAX_ACTIVE_JOBS:
-            raise HTTPException(429, "Three maps are already being built. Wait until one finishes.")
+            raise HTTPException(429, BUSY)
         job_id = new_job_id()
         key = f"captures/{job_id}.zip"
         store.copy(sample.storage_key, key)
         moment = now()
         try:
             with engine.begin() as conn:
+                if active_jobs(conn, who.owner_id, lock=True) >= MAX_ACTIVE_JOBS:
+                    raise _Busy
                 capture_id = conn.execute(
                     insert(captures)
                     .values(
@@ -680,6 +705,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
                 )
                 row = conn.execute(job_row(job_id)).one()
+        except _Busy:
+            store.delete_prefix(key)
+            raise HTTPException(429, BUSY) from None
         except IntegrityError:
             # The same sample was started twice at once: the other request made the job.
             store.delete_prefix(key)

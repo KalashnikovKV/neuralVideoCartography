@@ -54,6 +54,7 @@ def fuse_metric_depth_tsdf(
     weight = np.zeros(shape, dtype=np.float32)
     color = np.zeros((*shape, 3), dtype=np.float32)
     z_sign = _z_forward_sign(pose_source)
+    grid = _voxel_centers(origin, shape, voxel)
     min_weight = float(max(config.metric_min_consistent_views, 1))
 
     for frame, depth, confidence, pose in zip(
@@ -95,6 +96,7 @@ def fuse_metric_depth_tsdf(
             z_sign=z_sign,
             near=float(config.depth_near_m),
             far=float(config.depth_far_m),
+            grid=grid,
         )
 
     mesh = _extract_surface(tsdf, weight, color, origin, voxel, min_weight)
@@ -122,6 +124,12 @@ def _volume_grid(
     return origin, shape
 
 
+def _voxel_centers(origin: np.ndarray, shape: tuple[int, ...], voxel: float) -> np.ndarray:
+    """World position of every voxel, flattened: the same for every frame of a capture."""
+    axes = [origin[axis] + np.arange(shape[axis]) * voxel for axis in range(3)]
+    return np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+
+
 def _integrate_frame(
     tsdf: np.ndarray,
     weight: np.ndarray,
@@ -137,11 +145,12 @@ def _integrate_frame(
     z_sign: float,
     near: float,
     far: float,
+    grid: np.ndarray | None = None,
 ) -> None:
     from scipy.ndimage import map_coordinates
 
-    axes = [origin[axis] + np.arange(tsdf.shape[axis]) * voxel for axis in range(3)]
-    grid = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+    if grid is None:
+        grid = _voxel_centers(origin, tsdf.shape, voxel)
     rotation = pose[:3, :3]
     with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
         camera = (grid - pose[:3, 3]) @ rotation

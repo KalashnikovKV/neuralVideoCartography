@@ -3,10 +3,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    import numpy as np
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -43,21 +40,6 @@ class CameraIntrinsicsMetadata(BaseModel):
     @property
     def horizontal_fov_deg(self) -> float:
         return float(2.0 * math.degrees(math.atan(self.width / (2.0 * self.fx))))
-
-    def matrix_for(self, width: int, height: int) -> np.ndarray:
-        """Rescale intrinsics to a different image resolution."""
-        import numpy as np
-
-        scale_x = width / self.width
-        scale_y = height / self.height
-        return np.array(
-            [
-                [self.fx * scale_x, 0.0, self.cx * scale_x],
-                [0.0, self.fy * scale_y, self.cy * scale_y],
-                [0.0, 0.0, 1.0],
-            ],
-            dtype=np.float64,
-        )
 
 
 class FloorPlaneMetadata(BaseModel):

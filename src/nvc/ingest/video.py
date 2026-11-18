@@ -1,7 +1,7 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from nvc.ingest.frames import extract_keyframes
+from nvc.ingest.frames import FrameBatch, extract_keyframes
 from nvc.types.config import PipelineConfig, PipelineInput
 
 
@@ -14,6 +14,8 @@ class IngestResult:
     total_frame_count: int
     has_poses: bool
     has_metadata: bool
+    # The keyframes read while validating the video, so reconstruction does not decode it again.
+    frames: FrameBatch | None = field(default=None, compare=False, repr=False)
 
 
 def ingest_video(pipeline_input: PipelineInput) -> IngestResult:
@@ -41,6 +43,7 @@ def ingest_video(pipeline_input: PipelineInput) -> IngestResult:
             total_frame_count=batch.total_frame_count,
             has_poses=pipeline_input.poses is not None,
             has_metadata=pipeline_input.metadata is not None,
+            frames=batch,
         )
 
     duration_sec, frame_count, fps, total_frame_count = _estimate_video_stats(

@@ -67,23 +67,17 @@ def clip_mesh_to_zone(
     half = float(size_m) / 2.0
     cx = float(center[0])
     cz = float(center[2])
-    planes = (
+    planes: tuple[Plane, ...] = (
         (0, cx - half, True),
         (0, cx + half, False),
         (2, cz - half, True),
         (2, cz + half, False),
     )
 
-    polygons = _face_polygons(mesh)
-    for axis, limit, keep_greater in planes:
-        polygons = [_clip_polygon(polygon, axis, limit, keep_greater) for polygon in polygons]
-        polygons = [polygon for polygon in polygons if len(polygon) >= 3]
-
-    triangles = [triangle for polygon in polygons for triangle in _fan_triangles(polygon)]
-    if not triangles:
+    vertices = _clip_faces(_face_corners(mesh), planes)
+    if len(vertices) == 0:
         raise ZoneCropError(f"Nothing remains inside the {size_m:.2f} m map zone.")
 
-    vertices = np.vstack(triangles)
     faces = np.arange(len(vertices), dtype=np.int64).reshape(-1, 3)
     clipped = trimesh.Trimesh(vertices=vertices[:, :3], faces=faces, process=False)
     if vertices.shape[1] > 3:
@@ -94,17 +88,57 @@ def clip_mesh_to_zone(
     return clipped
 
 
-def _face_polygons(mesh: trimesh.Trimesh) -> list[np.ndarray]:
+Plane = tuple[int, float, bool]
+
+
+def _face_corners(mesh: trimesh.Trimesh) -> np.ndarray:
+    """Corners of every face as (faces, 3, 3) positions, or (faces, 3, 7) with vertex colours."""
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces)
     colors = _vertex_colors(mesh)
-    polygons: list[np.ndarray] = []
-    for face in faces:
-        if colors is None:
-            polygons.append(vertices[face])
-            continue
-        polygons.append(np.column_stack([vertices[face], colors[face]]))
-    return polygons
+    if colors is None:
+        return vertices[faces]
+    return np.concatenate([vertices[faces], colors[faces]], axis=2)
+
+
+def _clip_faces(corners: np.ndarray, planes: tuple[Plane, ...]) -> np.ndarray:
+    """Triangle corners left after cutting by every plane, in the order of the faces.
+
+    Most faces of a map lie wholly inside the zone and pass through unchanged, so only the
+    faces a plane really cuts go through the polygon clipper, one by one.
+    """
+    inside = np.ones(corners.shape[:2], dtype=bool)
+    for axis, limit, keep_greater in planes:
+        values = corners[:, :, axis]
+        # The same tolerance as _inside_halfplane.
+        inside &= values >= limit - 1e-9 if keep_greater else values <= limit + 1e-9
+    whole = inside.all(axis=1)
+
+    cut: dict[int, np.ndarray] = {}
+    for index in np.flatnonzero(~whole):
+        polygon = _clip_to_planes(corners[index], planes)
+        if polygon is not None:
+            cut[int(index)] = np.vstack(_fan_triangles(polygon))
+
+    counts = np.where(whole, 3, 0)
+    for index, rows in cut.items():
+        counts[index] = len(rows)
+    starts = np.concatenate([[0], np.cumsum(counts)])
+    out = np.empty((int(starts[-1]), corners.shape[2]), dtype=np.float64)
+    whole_rows = (starts[:-1][whole][:, None] + np.arange(3)).ravel()
+    out[whole_rows] = corners[whole].reshape(-1, corners.shape[2])
+    for index, rows in cut.items():
+        out[starts[index] : starts[index] + len(rows)] = rows
+    return out
+
+
+def _clip_to_planes(polygon: np.ndarray, planes: tuple[Plane, ...]) -> np.ndarray | None:
+    """One face cut by the planes in turn; None once less than a triangle is left."""
+    for axis, limit, keep_greater in planes:
+        polygon = _clip_polygon(polygon, axis, limit, keep_greater)
+        if len(polygon) < 3:
+            return None
+    return polygon
 
 
 def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:

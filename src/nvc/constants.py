@@ -4,7 +4,6 @@ from __future__ import annotations
 
 # Horizontal map footprint (meters).
 DEFAULT_ZONE_SIZE_M = 0.8
-ZONE_SOFT_TOLERANCE_RATIO = 0.15
 
 CAPTURE_MODE_MAP_ZONE = "map_zone"
 

@@ -133,3 +133,48 @@ def test_clip_below_height() -> None:
     kept, _ = clip_below_height(points, colors, 0.0, 0.02)
 
     assert len(kept) == 1
+
+
+def _clip_face_by_face(corners: np.ndarray, planes: tuple) -> np.ndarray:
+    """The clipper before the fast path: every face through every plane, one by one."""
+    from nvc.reconstruct.zone_crop import _clip_polygon, _fan_triangles
+
+    polygons = list(corners)
+    for axis, limit, keep_greater in planes:
+        polygons = [_clip_polygon(polygon, axis, limit, keep_greater) for polygon in polygons]
+        polygons = [polygon for polygon in polygons if len(polygon) >= 3]
+    triangles = [triangle for polygon in polygons for triangle in _fan_triangles(polygon)]
+    return np.vstack(triangles) if triangles else np.empty((0, corners.shape[2]))
+
+
+@pytest.mark.parametrize("with_colors", [False, True])
+def test_clip_faces_gives_exactly_what_clipping_every_face_gives(with_colors: bool) -> None:
+    from nvc.reconstruct.zone_crop import _clip_faces
+
+    rng = np.random.default_rng(7)
+    # Small triangles scattered over a 1.2 m square: inside, outside, across edges and corners.
+    anchors = rng.uniform(-0.6, 0.6, size=(4000, 1, 3))
+    corners = anchors + rng.uniform(-0.05, 0.05, size=(4000, 3, 3))
+    # Some corners exactly on a plane and within its tolerance.
+    corners[::50, 0, 0] = 0.4
+    corners[1::50, 1, 2] = -0.4 - 5e-10
+    if with_colors:
+        colors = rng.integers(0, 256, size=(4000, 3, 4)).astype(np.float64)
+        corners = np.concatenate([corners, colors], axis=2)
+    planes = ((0, -0.4, True), (0, 0.4, False), (2, -0.4, True), (2, 0.4, False))
+
+    clipped = _clip_faces(corners, planes)
+
+    expected = _clip_face_by_face(corners, planes)
+    assert clipped.dtype == expected.dtype
+    assert clipped.tobytes() == expected.tobytes()
+    assert 0 < len(clipped) < len(corners) * 3
+
+
+def test_clip_faces_keeps_nothing_of_a_mesh_outside_the_zone() -> None:
+    from nvc.reconstruct.zone_crop import _clip_faces
+
+    corners = np.full((3, 3, 3), 5.0) + np.arange(27, dtype=np.float64).reshape(3, 3, 3) * 0.01
+    planes = ((0, -0.4, True), (0, 0.4, False), (2, -0.4, True), (2, 0.4, False))
+
+    assert _clip_faces(corners, planes).shape == (0, 3)

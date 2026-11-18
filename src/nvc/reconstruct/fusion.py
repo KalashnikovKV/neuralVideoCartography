@@ -227,57 +227,6 @@ def fuse_metric_frames_to_mesh(
     return mesh
 
 
-def _restrict_to_capture_zone(
-    points: np.ndarray,
-    colors: np.ndarray,
-    metric: MetricDepthFrames,
-    poses: list[np.ndarray],
-    config: PipelineConfig,
-    *,
-    pose_source: str,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Trim the cloud to the aimed-at zone and its support surface.
-
-    Without this the surrounding room dominates the mesh and the subject
-    becomes an unnoticeable bump on a large slab.
-    """
-    from nvc.reconstruct.zone_crop import (
-        ZoneCropError,
-        clip_below_height,
-        crop_to_zone,
-        estimate_support_height,
-    )
-
-    size_m = DEFAULT_ZONE_SIZE_M
-    center = _resolve_zone_center(metric, poses, config, pose_source=pose_source)
-    if center is None:
-        raise ZoneCropError("Map zone center is missing; cannot crop to the 80 cm square.")
-    _remember_zone_center(config, center)
-
-    points, colors = crop_to_zone(points, colors, center, size_m)
-    if len(points) == 0:
-        raise ZoneCropError(f"No depth samples inside the {size_m:.2f} m map zone.")
-    print(
-        f"  zone {size_m:.2f}m at "
-        f"({center[0]:.2f}, {center[1]:.2f}, {center[2]:.2f}): {len(points)} points",
-        flush=True,
-    )
-
-    support = estimate_support_height(points)
-    if support is not None:
-        points, colors = clip_below_height(
-            points,
-            colors,
-            support,
-            config.support_clip_margin_m,
-        )
-        if len(points) == 0:
-            raise ZoneCropError("Nothing remains above the support surface inside the map zone.")
-        print(f"  support surface y={support:.3f}m: {len(points)} points", flush=True)
-
-    return points, colors
-
-
 def fuse_frames_to_mesh(
     batch: FrameBatch,
     depths: list[np.ndarray],

@@ -36,9 +36,6 @@ class LocalStore:
     def fetch(self, key: str, destination: Path) -> None:
         shutil.copyfile(self._path(key), destination)
 
-    def exists(self, key: str) -> bool:
-        return self._path(key).is_file()
-
     def delete_prefix(self, prefix: str) -> None:
         path = self._path(prefix)
         if path.is_dir():

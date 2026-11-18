@@ -65,16 +65,24 @@ def load_depth_bundle(index_path: Path | str | None) -> DepthBundle | None:
 
     # Paths in the index are relative to the capture directory, one level above depth/.
     capture_dir = path.parent.parent
+    root = capture_dir.resolve()
+
+    def inside(relative: object) -> bool:
+        # The index comes with the upload: it may not point at files outside the capture.
+        target = (capture_dir / str(relative)).resolve()
+        return target == root or root in target.parents
 
     frames: list[DepthFrameRef] = []
     for entry in raw_frames:
         depth_path = capture_dir / str(entry["depth_file"])
-        if not depth_path.is_file():
+        if not inside(entry["depth_file"]) or not depth_path.is_file():
             continue
 
         confidence_file = entry.get("confidence_file")
         confidence_path = capture_dir / str(confidence_file) if confidence_file else None
-        if confidence_path is not None and not confidence_path.is_file():
+        if confidence_path is not None and (
+            not inside(confidence_file) or not confidence_path.is_file()
+        ):
             confidence_path = None
 
         frames.append(

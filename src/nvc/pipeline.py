@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from nvc.export.writer import export_artifact
-from nvc.ingest.frames import extract_keyframes
 from nvc.ingest.metadata import (
     load_capture_metadata,
     resolve_depth_index_path,
@@ -52,11 +51,10 @@ def build_map(
         print(f"device depth: {depth_index_path}", flush=True)
 
     ingest = ingest_video(pipeline_input)
-    frames = extract_keyframes(ingest.video_path, pipeline_input.config)
     reconstructed = reconstruct_geometry(
         ingest,
         pipeline_input.config,
-        frames=frames,
+        frames=ingest.frames,
         poses_path=pipeline_input.poses,
         depth_index_path=depth_index_path,
     )
