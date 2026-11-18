@@ -114,7 +114,7 @@ deploy() {
   service=$(committed "$REPO")
   web=$(committed "$WEB_REPO")
   start
-  echo "shipping neuralVideoCartography $service and nvc-walk $web…"
+  echo "shipping neuralVideoCartography ${service} and nvc-walk ${web}…"
   ship "$REPO" neuralVideoCartography
   ship "$WEB_REPO" nvc-walk
   ensure_secrets
@@ -123,7 +123,7 @@ deploy() {
     && docker image prune -f >/dev/null"
   for _ in $(seq 1 60); do
     if curl -fsS -o /dev/null "https://$HOST/api/health"; then
-      echo "deployed neuralVideoCartography $service and nvc-walk $web: https://$HOST"
+      echo "deployed neuralVideoCartography ${service} and nvc-walk ${web}: https://${HOST}"
       return 0
     fi
     sleep 5
