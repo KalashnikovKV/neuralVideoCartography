@@ -38,7 +38,7 @@ from sqlalchemy.engine import Engine
 from nvc.service.bundle import BundleError, BundleFiles, extract
 from nvc.service.cache import JobLists, NoCache, cache_for
 from nvc.service.db import now
-from nvc.service.domain.retention import purge_expired
+from nvc.service.domain.retention import forget_expired_access, purge_expired
 from nvc.service.logs import job_context
 from nvc.service.metrics import (
     BUILD_DURATION,
@@ -479,11 +479,20 @@ def _purge(engine: Engine, store: LocalStore, retention_days: int, lists: JobLis
     """The daily retention purge; a failure is logged and tried again the next day."""
     try:
         deleted = purge_expired(engine, store, retention_days)
+        forgotten = forget_expired_access(engine)
     except Exception:  # noqa: BLE001 - the purge must not stop the builds
         log.exception("retention purge failed")
         return
+    RETENTION_DELETED.labels("sessions").inc(forgotten.sessions)
+    RETENTION_DELETED.labels("links").inc(forgotten.links)
     RETENTION_DELETED.labels("captures").inc(deleted.captures)
     RETENTION_DELETED.labels("files").inc(deleted.files)
     if deleted.captures:
         lists.changed_everywhere()
-    log.info("retention purge: %d captures, %d files", deleted.captures, deleted.files)
+    log.info(
+        "retention purge: %d captures, %d files, %d sessions, %d links",
+        deleted.captures,
+        deleted.files,
+        forgotten.sessions,
+        forgotten.links,
+    )

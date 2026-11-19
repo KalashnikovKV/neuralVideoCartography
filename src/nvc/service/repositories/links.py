@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CompoundSelect, Select, and_, delete, select, update
+from sqlalchemy import CompoundSelect, Select, and_, delete, exists, or_, select, update
 from sqlalchemy.orm import Session
 
-from nvc.service.db import LINK_GUEST, LINK_TEST
+from nvc.service.db import LINK_GUEST, LINK_ONCE, LINK_PAIR, LINK_TEST
 from nvc.service.models import BrowserSession, Link, Owner
 
 
@@ -64,6 +64,23 @@ class Links:
         guests = select(Link.token_hash).where(Link.kind == LINK_GUEST)
         return test.union(guests)
 
+    def delete_spent(self, moment: datetime) -> int:
+        """Links that can open nothing any more and that no session hangs on: one-time links
+        used or expired, connections of computers whose sessions are gone, revoked test links."""
+        unused = ~exists().where(BrowserSession.link_hash == Link.token_hash)
+        spent = or_(
+            and_(
+                Link.kind == LINK_ONCE,
+                or_(Link.used_at.is_not(None), Link.expires_at <= moment),
+            ),
+            Link.kind == LINK_PAIR,
+            and_(Link.kind == LINK_TEST, Link.revoked_at.is_not(None)),
+        )
+        result = self.db.execute(
+            delete(Link).where(spent, unused).execution_options(synchronize_session=False)
+        )
+        return _rowcount(result)
+
     @staticmethod
     def owned_by(owner_id: str) -> Select[Any]:
         return select(Link.token_hash).where(Link.owner_id == owner_id)
@@ -102,6 +119,14 @@ class BrowserSessions:
             )
         ).first()
         return (row.id, row.kind) if row else None
+
+    def delete_expired(self, moment: datetime) -> int:
+        result = self.db.execute(
+            delete(BrowserSession)
+            .where(BrowserSession.expires_at <= moment)
+            .execution_options(synchronize_session=False)
+        )
+        return _rowcount(result)
 
     def end(self, token_hash: str) -> None:
         self.db.execute(

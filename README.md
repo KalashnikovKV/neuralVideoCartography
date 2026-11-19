@@ -34,7 +34,7 @@ docker compose up --build                         # Postgres → migrations → 
 docker compose exec api nvc-service test-link     # issue / replace the reviewer link (ends open reviewer sessions)
 docker compose exec api nvc-service add-reference /data/S1.zip --label "S1 · Pillow on a sofa" --note "What the reviewer should expect"
 docker compose exec api nvc-service login-link    # one-time browser link for the service team
-docker compose exec api nvc-service purge         # at once; the worker also runs it daily: captures not opened for 90 days, reviewer workspaces after 7
+docker compose exec api nvc-service purge         # at once; the worker also runs it daily: captures not opened for 90 days, reviewer workspaces after 7, and expired sessions and spent links
 ```
 
 The API hands each new job to the worker through RabbitMQ (queue `builds`); Redis caches

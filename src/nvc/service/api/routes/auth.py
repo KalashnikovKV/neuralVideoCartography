@@ -66,10 +66,15 @@ def open_test_link(
 ) -> RedirectResponse:
     """The reviewer link: a fresh workspace with the sample maps, removed after 7 days.
 
-    A GET only creates an empty workspace for whoever opens it, so it is safe to follow.
+    A GET only creates an empty workspace for whoever opens it, so it is safe to follow. A
+    browser that is already signed in keeps its session: a link on another site cannot sign
+    it out of the phone's maps, and opening the link again keeps the reviewer's own builds.
     """
     ctx.throttle("redeem", client_ip(request))
+    current = request.cookies.get(SESSION_COOKIE)
     with ctx.units.begin() as db:
+        if current and access.session_owner(db, current):
+            return RedirectResponse("/maps", status_code=303)
         session = access.open_reviewer_workspace(
             db, token, ctx.settings.session_ttl_sec, pairing.describe_browser(user_agent or "")
         )

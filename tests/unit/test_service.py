@@ -772,3 +772,57 @@ def test_the_broker_client_logs_only_its_warnings() -> None:
         root.handlers[:] = handlers
         root.setLevel(level)
         logging.getLogger("pika").setLevel(logging.NOTSET)
+
+
+def test_access_that_works_no_more_is_forgotten(client: TestClient, settings: Settings) -> None:
+    from nvc.service.db import sessions
+    from nvc.service.domain.retention import forget_expired_access
+
+    engine = connect(settings.database_url)
+    phone = device(client)
+    browser(client, phone)  # a connected computer: a pair link with a live session
+    spent = link_token(settings, phone)
+    redeem(TestClient(client.app), spent)  # used once; its session ends below
+    unused = link_token(settings, phone)  # still valid: kept
+    with units_of_work(engine).begin() as db:
+        reviewer_link = access.replace_test_link(db)
+        access.replace_test_link(db)  # the first test link is now revoked
+    with engine.begin() as conn:
+        conn.execute(
+            update(sessions)
+            .where(sessions.c.link_hash == access.token_hash(spent))
+            .values(created_at=now() - timedelta(hours=2), expires_at=now() - timedelta(minutes=1))
+        )
+
+    forgotten = forget_expired_access(engine)
+
+    assert (forgotten.sessions, forgotten.links) == (1, 2)
+    with engine.begin() as conn:
+        kept = {row.kind for row in conn.execute(select(links.c.kind))}
+        hashes = set(conn.execute(select(links.c.token_hash)).scalars())
+    assert kept == {"once", "pair", "test"}
+    assert access.token_hash(unused) in hashes
+    assert access.token_hash(spent) not in hashes
+    assert access.token_hash(reviewer_link) not in hashes
+    # The connected computer still works.
+    assert client.get("/api/session").json()["kind"] == "device"
+
+
+def test_reviewer_link_keeps_a_browser_that_is_signed_in(
+    client: TestClient, settings: Settings
+) -> None:
+    with units_of_work(connect(settings.database_url)).begin() as db:
+        token = access.replace_test_link(db)
+
+    # A computer connected to a phone follows a reviewer link: it stays the phone's.
+    phone_browser = TestClient(client.app, follow_redirects=False)
+    browser(phone_browser, device(client))
+    assert phone_browser.get(f"/t/{token}").headers["location"] == "/maps"
+    assert phone_browser.get("/api/session").json()["kind"] == "device"
+
+    # A reviewer opening the link again keeps the workspace and what was built in it.
+    reviewer = TestClient(client.app, follow_redirects=False)
+    reviewer.get(f"/t/{token}")
+    first = reviewer.cookies.get(SESSION_COOKIE)
+    assert reviewer.get(f"/t/{token}").headers["location"] == "/maps"
+    assert reviewer.cookies.get(SESSION_COOKIE) == first

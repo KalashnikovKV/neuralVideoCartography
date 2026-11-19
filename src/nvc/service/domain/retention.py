@@ -13,7 +13,9 @@ from typing import Any
 
 from sqlalchemy.engine import Engine
 
-from nvc.service.repositories import units_of_work
+from nvc.service.db import now
+from nvc.service.domain.pairing import CLEANUP_AFTER
+from nvc.service.repositories import BrowserSessions, Links, Pairings, units_of_work
 from nvc.service.repositories.retention import Retention
 from nvc.service.storage import LocalStore
 
@@ -27,6 +29,27 @@ class Deleted:
 def purge_expired(engine: Engine, store: LocalStore, retention_days: int) -> Deleted:
     """Captures not opened for ``retention_days`` and reviewer workspaces past their week."""
     return _delete(engine, store, lambda retention: retention.purge_expired(retention_days))
+
+
+@dataclass(frozen=True)
+class Forgotten:
+    sessions: int
+    links: int
+
+
+def forget_expired_access(engine: Engine) -> Forgotten:
+    """Sessions past their end, links that can open nothing any more, pairings long expired.
+
+    None of them lets anyone in, but each holds a browser label and a time: they are kept no
+    longer than they work.
+    """
+    moment = now()
+    with units_of_work(engine).begin() as db:
+        sessions = BrowserSessions(db).delete_expired(moment)
+        links = Links(db).delete_spent(moment)
+        # An approved code can still be taken for a while after it expires: keep a margin.
+        Pairings(db).delete_expired(moment - CLEANUP_AFTER)
+    return Forgotten(sessions=sessions, links=links)
 
 
 def erase_request(engine: Engine, store: LocalStore, request_id: int) -> Deleted:
