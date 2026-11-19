@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Literal, cast
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response, Security
 from fastapi.responses import RedirectResponse
 
 from nvc.service import schemas
 from nvc.service.api.context import (
+    BROWSER_SESSION,
+    OPEN,
     SESSION_COOKIE,
     TOO_MANY,
     UNAUTHORIZED,
@@ -16,6 +18,7 @@ from nvc.service.api.context import (
     caller,
     client_ip,
     context,
+    problem,
 )
 from nvc.service.db import LINK_ONCE
 from nvc.service.domain import access, pairing
@@ -23,7 +26,8 @@ from nvc.service.domain.access import Caller
 from nvc.service.domain.errors import Gone
 from nvc.service.repositories import ping
 
-router = APIRouter()
+router = APIRouter(tags=["Sign-in"])
+SPENT_LINK = "This sign-in link has already been used or has expired."
 
 
 @router.post(
@@ -31,19 +35,24 @@ router = APIRouter()
     status_code=204,
     response_class=Response,
     responses={
-        410: {"model": schemas.Problem, "description": "Link spent or expired"},
+        410: problem("Link spent or expired", spent=SPENT_LINK),
         **TOO_MANY,
     },
+    openapi_extra=OPEN,
 )
 def redeem_login_link(
     body: schemas.RedeemLink, request: Request, ctx: AppContext = Depends(context)
 ) -> Response:
-    """Trade a one-time link for a browser session cookie."""
+    """Trade a one-time link for a browser session cookie.
+
+    The service team gets such links from `nvc-service login-link`; each works once, for
+    10 minutes. The answer sets the `nvc_session` cookie.
+    """
     ctx.throttle("redeem", client_ip(request))
     with ctx.units.begin() as db:
         session = access.open_link(db, body.token, LINK_ONCE, ctx.settings.session_ttl_sec)
     if session is None:
-        raise Gone("This sign-in link has already been used or has expired.")
+        raise Gone(SPENT_LINK)
     response = Response(status_code=204)
     ctx.set_session(response, session)
     return response
@@ -87,12 +96,17 @@ def open_test_link(
 
 @router.get("/api/session", responses=UNAUTHORIZED)
 def session_info(who: Caller = Depends(caller)) -> schemas.Session:
+    """Who is signed in: the phone's maps, the team's reference workspace or a reviewer's."""
     kind = cast(Literal["device", "reference", "guest"], who.kind)
     return schemas.Session(kind=kind, can_upload=who.can_upload)
 
 
 @router.delete("/api/session", status_code=204, response_class=Response)
-def sign_out(request: Request, ctx: AppContext = Depends(context)) -> Response:
+def sign_out(
+    request: Request,
+    ctx: AppContext = Depends(context),
+    _session: object = Security(BROWSER_SESSION),
+) -> Response:
     """End this browser's session; signing out twice is not an error."""
     session = request.cookies.get(SESSION_COOKIE)
     if session:

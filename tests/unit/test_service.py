@@ -520,6 +520,8 @@ def test_pairing_rejects_wrong_expired_and_foreign_codes(
     signed_in = new_client(client)
     browser(signed_in, device(new_client(client)))
     assert signed_in.post("/api/pairings/approve", json={"code": code}).status_code == 403
+    # The browser is refused before its body is read: a malformed body gets 403 too, not 422.
+    assert signed_in.post("/api/pairings/inspect", json={"code": 5}).status_code == 403
 
     with connect(settings.database_url).begin() as conn:
         conn.execute(

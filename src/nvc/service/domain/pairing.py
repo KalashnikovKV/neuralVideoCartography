@@ -38,6 +38,9 @@ CLEANUP_AFTER = timedelta(minutes=10)
 PENDING = "pending"
 EXPIRED = "expired"
 WRONG_CODE = "This code is wrong or has expired. Refresh the page on the computer and try again."
+EITHER_KEY = "Send either the QR code or the typed code."
+FOREIGN_QR = "This is not an NVC Maps sign-in QR code."
+CODE_FORMAT = "The code has 8 letters and digits, like KQ7P-4XHM."
 
 
 @dataclass(frozen=True)
@@ -130,16 +133,16 @@ def find_waiting(db: Session, *, scan_secret: str = "", code: str = "") -> Any:
 def waiting_for(db: Session, qr: str | None, code: str | None) -> Any:
     """The waiting pairing the phone read, by QR text or by typed code (exactly one of them)."""
     if (qr is None) == (code is None):
-        raise Invalid("Send either the QR code or the typed code.")
+        raise Invalid(EITHER_KEY)
     if qr is not None:
         secret = read_qr(qr)
         if secret is None:
-            raise Invalid("This is not an NVC Maps sign-in QR code.")
+            raise Invalid(FOREIGN_QR)
         row = find_waiting(db, scan_secret=secret)
     else:
         typed = read_code(code or "")
         if typed is None:
-            raise Invalid("The code has 8 letters and digits, like KQ7P-4XHM.")
+            raise Invalid(CODE_FORMAT)
         row = find_waiting(db, code=typed)
     if row is None:
         raise NotFound(WRONG_CODE)

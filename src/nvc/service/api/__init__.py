@@ -19,6 +19,15 @@ from fastapi import FastAPI, Response
 
 from nvc.service.api.context import SESSION_COOKIE, AppContext, rate_limits
 from nvc.service.api.errors import domain_error
+from nvc.service.api.openapi import (
+    API_VERSION,
+    DESCRIPTION,
+    SERVERS,
+    SUMMARY,
+    TAGS,
+    TITLE,
+    operation_id,
+)
 from nvc.service.api.routes import auth, devices, jobs, pairings, samples
 from nvc.service.api.routes.web import web_router
 from nvc.service.cache import DeviceKeys, JobLists, NoCache, RedisCache, redis_client
@@ -44,7 +53,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cache = RedisCache(client) if client else NoCache()
     lists = JobLists(cache)
     app = FastAPI(
-        title="NVC Maps",
+        title=TITLE,
+        summary=SUMMARY,
+        description=DESCRIPTION,
+        version=API_VERSION,
+        openapi_tags=TAGS,
+        servers=SERVERS,
+        generate_unique_id_function=operation_id,
         docs_url="/api/docs" if settings.api_docs else None,
         redoc_url=None,
         openapi_url="/api/openapi.json" if settings.api_docs else None,

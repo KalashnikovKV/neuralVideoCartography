@@ -1,0 +1,10 @@
+{
+  "id": "job_2f64c10852de",
+  "label": null,
+  "status": "fail",
+  "method": null,
+  "reason": "The camera poses are damaged or do not match the video. Scan the place again.",
+  "metrics": null,
+  "created_at": "2026-11-19T15:00:44.516919Z",
+  "finished_at": "2026-11-19T15:00:51.544688Z"
+}

@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from typing import Literal, cast
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response, Security
 
 from nvc.service import schemas
 from nvc.service.api.context import (
-    NOT_FOUND,
+    OPEN,
     PAIRING_COOKIE,
+    PAIRING_SECRET,
+    PHONE_ONLY_ERROR,
     TOO_MANY,
     UNAUTHORIZED,
     AppContext,
-    caller,
     client_ip,
     context,
-    device_only,
+    not_found,
+    phone,
+    problem,
 )
 from nvc.service.domain import pairing
 from nvc.service.domain.access import Caller
@@ -24,8 +28,22 @@ from nvc.service.domain.errors import NotFound
 
 router = APIRouter()
 
+SIGN_IN: list[str | Enum] = ["Sign-in"]
+COMPUTERS: list[str | Enum] = ["Computers"]
+NO_COMPUTER = "This computer is not connected."
+# What the phone sends: the QR code text or the typed code.
+KEY_PROBLEMS = {
+    400: problem(
+        "Neither or both of qr and code, or not an NVC Maps code",
+        neither=pairing.EITHER_KEY,
+        foreign_qr=pairing.FOREIGN_QR,
+        bad_code=pairing.CODE_FORMAT,
+    ),
+    **not_found("No computer waits with this code", wrong_code=pairing.WRONG_CODE),
+}
 
-@router.post("/api/pairings", status_code=201, responses=TOO_MANY)
+
+@router.post("/api/pairings", status_code=201, tags=SIGN_IN, responses=TOO_MANY, openapi_extra=OPEN)
 def start_pairing(
     request: Request,
     response: Response,
@@ -57,11 +75,18 @@ def start_pairing(
     )
 
 
-@router.post("/api/pairings/claim", responses=TOO_MANY)
+@router.post("/api/pairings/claim", tags=SIGN_IN)
 def claim_pairing(
-    request: Request, response: Response, ctx: AppContext = Depends(context)
+    request: Request,
+    response: Response,
+    ctx: AppContext = Depends(context),
+    _secret: object = Security(PAIRING_SECRET),
 ) -> schemas.PairingStatus:
-    """The login page asks whether the phone approved; the answer signs this browser in."""
+    """The login page asks whether the phone approved; the answer signs this browser in.
+
+    `pending` — ask again in 2 seconds; `connected` — the session cookie is set; `expired` —
+    start a new pairing. Without the pairing cookie the answer is `expired`.
+    """
     secret = request.cookies.get(PAIRING_COOKIE)
     if not secret:
         return schemas.PairingStatus(status="expired")
@@ -76,13 +101,13 @@ def claim_pairing(
 
 @router.post(
     "/api/pairings/inspect",
-    responses={**UNAUTHORIZED, **NOT_FOUND, **TOO_MANY},
+    tags=SIGN_IN,
+    responses={**KEY_PROBLEMS, **UNAUTHORIZED, **PHONE_ONLY_ERROR, **TOO_MANY},
 )
 def inspect_pairing(
-    key: schemas.PairingKey, who: Caller = Depends(caller), ctx: AppContext = Depends(context)
+    key: schemas.PairingKey, who: Caller = Depends(phone), ctx: AppContext = Depends(context)
 ) -> schemas.PairingRequest:
     """The phone app shows which computer asks before the user approves."""
-    device_only(who)
     ctx.throttle("pairing-checks", who.owner_id)
     with ctx.units.begin() as db:
         row = pairing.waiting_for(db, key.qr, key.code)
@@ -93,25 +118,24 @@ def inspect_pairing(
     "/api/pairings/approve",
     status_code=204,
     response_class=Response,
-    responses={**UNAUTHORIZED, **NOT_FOUND, **TOO_MANY},
+    tags=SIGN_IN,
+    responses={**KEY_PROBLEMS, **UNAUTHORIZED, **PHONE_ONLY_ERROR, **TOO_MANY},
 )
 def approve_pairing(
-    key: schemas.PairingKey, who: Caller = Depends(caller), ctx: AppContext = Depends(context)
+    key: schemas.PairingKey, who: Caller = Depends(phone), ctx: AppContext = Depends(context)
 ) -> Response:
     """The user agreed on the phone: the computer behind this code gets this phone's maps."""
-    device_only(who)
     ctx.throttle("pairing-checks", who.owner_id)
     with ctx.units.begin() as db:
         pairing.approve_waiting(db, key.qr, key.code, who.owner_id)
     return Response(status_code=204)
 
 
-@router.get("/api/computers", responses=UNAUTHORIZED)
+@router.get("/api/computers", tags=COMPUTERS, responses={**UNAUTHORIZED, **PHONE_ONLY_ERROR})
 def list_computers(
-    who: Caller = Depends(caller), ctx: AppContext = Depends(context)
+    who: Caller = Depends(phone), ctx: AppContext = Depends(context)
 ) -> list[schemas.Computer]:
     """Computers signed in to this phone's maps, for Settings → Connected computers."""
-    device_only(who)
     with ctx.units.begin() as db:
         rows = pairing.connected(db, who.owner_id)
     return [
@@ -129,14 +153,18 @@ def list_computers(
     "/api/computers/{computer_id}",
     status_code=204,
     response_class=Response,
-    responses={**UNAUTHORIZED, **NOT_FOUND},
+    tags=COMPUTERS,
+    responses={
+        **UNAUTHORIZED,
+        **PHONE_ONLY_ERROR,
+        **not_found("No such computer for this phone", not_connected=NO_COMPUTER),
+    },
 )
 def disconnect_computer(
-    computer_id: int, who: Caller = Depends(caller), ctx: AppContext = Depends(context)
+    computer_id: int, who: Caller = Depends(phone), ctx: AppContext = Depends(context)
 ) -> Response:
-    """Sign a computer out from the phone."""
-    device_only(who)
+    """Sign a computer out from the phone: its session ends at once."""
     with ctx.units.begin() as db:
         if not pairing.disconnect(db, who.owner_id, computer_id):
-            raise NotFound("This computer is not connected.")
+            raise NotFound(NO_COMPUTER)
     return Response(status_code=204)

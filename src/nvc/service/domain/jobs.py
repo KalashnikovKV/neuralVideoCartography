@@ -36,6 +36,11 @@ MAX_ACTIVE_JOBS = 3
 BUSY = "Three maps are already being built. Wait until one finishes."
 TOO_LARGE = "The capture file is larger than 400 MB."
 NO_SUCH_FILE = "There is no such file in the package."
+NO_MAP = "This map was not found."
+NOT_READY = "Only a ready map has a package to download."
+PHONE_UPLOADS = "Captures are added from the NVC Maps app on a phone."
+REVIEWERS_ONLY = "Sample captures are available with the reviewer link."
+NO_SAMPLE = "This sample capture was not found."
 SUCCESS = "success"
 PACKAGE_ZIP = "package.zip"
 CHUNK_BYTES = 1024 * 1024
@@ -88,12 +93,12 @@ class JobService:
     @staticmethod
     def check_uploader(who: Caller) -> None:
         if not who.can_upload:
-            raise NotAllowed("Captures are added from the NVC Maps app on a phone.")
+            raise NotAllowed(PHONE_UPLOADS)
 
     @staticmethod
     def check_reviewer(who: Caller) -> None:
         if who.kind != OWNER_GUEST:
-            raise NotAllowed("Sample captures are available with the reviewer link.")
+            raise NotAllowed(REVIEWERS_ONLY)
 
     # --- Reading jobs -------------------------------------------------------------------
 
@@ -116,7 +121,7 @@ class JobService:
         if found is None:
             raise NotFound(NO_SUCH_FILE)
         if view.status != SUCCESS:
-            raise NotReady("Only a ready map has a package to download.")
+            raise NotReady(NOT_READY)
         if found.storage_key is None:
             raise NotFound(NO_SUCH_FILE)
         download = f"{job_id}.zip" if name == PACKAGE_ZIP else None
@@ -126,7 +131,7 @@ class JobService:
         with self.units.begin() as db:
             view = Jobs(db).view_of(owner_id, job_id)
         if view is None:
-            raise NotFound("This map was not found.")
+            raise NotFound(NO_MAP)
         return view
 
     # --- Adding a capture ---------------------------------------------------------------
@@ -168,7 +173,7 @@ class JobService:
             jobs = Jobs(db)
             found = jobs.samples(owner_id, sample_id)
             if not found:
-                raise NotFound("This sample capture was not found.")
+                raise NotFound(NO_SAMPLE)
             sample, built = found[0]
             if built is not None:
                 return Added(jobs.view(built), created=False)

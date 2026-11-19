@@ -6,14 +6,15 @@ from dataclasses import dataclass
 from typing import Any
 
 import redis
-from fastapi import Header, Request, Response
+from fastapi import Request, Response, Security
+from fastapi.security import APIKeyCookie, HTTPBearer
 
 from nvc.service import schemas
 from nvc.service.cache import DeviceKeys, JobLists
 from nvc.service.domain import access
 from nvc.service.domain.access import Caller
 from nvc.service.domain.errors import NotAllowed, NotSignedIn, TooMany
-from nvc.service.domain.jobs import JobService
+from nvc.service.domain.jobs import BUSY, JobService
 from nvc.service.metrics import RATE_LIMITED
 from nvc.service.repositories import UnitsOfWork
 from nvc.service.security import Limiter, RateLimiter, SharedRateLimiter, client_key
@@ -23,15 +24,71 @@ from nvc.service.storage import LocalStore
 SESSION_COOKIE = "nvc_session"
 PAIRING_COOKIE = "nvc_pairing"
 
+NOT_SIGNED_IN = (
+    "You are not signed in. Open the sign-in page and scan its QR code with the NVC Maps app."
+)
+PHONE_ONLY = "Only the NVC Maps app on your phone can do this."
+SLOW_DOWN = "Too many requests. Try again in a few minutes."
+
+# How the caller proves who it is. They only describe the access in the OpenAPI document and
+# never refuse a request themselves: ``caller`` decides, with one message for every route.
+DEVICE_KEY = HTTPBearer(
+    scheme_name="deviceKey",
+    description=(
+        "The device key of the NVC Maps app: `Authorization: Bearer <device key>`. "
+        "`POST /api/devices` issues it once; the phone keeps it in the Keychain."
+    ),
+    auto_error=False,
+)
+BROWSER_SESSION = APIKeyCookie(
+    name=SESSION_COOKIE,
+    scheme_name="browserSession",
+    description=(
+        "The session of a signed-in browser: an httpOnly cookie set by the QR sign-in "
+        "(`POST /api/pairings/claim`), a one-time link or the reviewer link."
+    ),
+    auto_error=False,
+)
+PAIRING_SECRET = APIKeyCookie(
+    name=PAIRING_COOKIE,
+    scheme_name="pairingCookie",
+    description=(
+        "The secret of a sign-in in progress: an httpOnly cookie that `POST /api/pairings` "
+        "sets on the sign-in page; only that browser can take the session."
+    ),
+    auto_error=False,
+)
+# An operation anyone may call.
+OPEN: dict[str, Any] = {"security": []}
+
+
+def problem(description: str, **texts: str) -> dict[str, Any]:
+    """An error answer as documented: ``{"detail": ...}`` with the texts the service sends."""
+    examples = {name: {"value": {"detail": text}} for name, text in texts.items()}
+    return {
+        "model": schemas.Problem,
+        "description": description,
+        "content": {"application/json": {"examples": examples}},
+    }
+
+
 TOO_MANY: dict[int | str, dict[str, Any]] = {
-    429: {"model": schemas.Problem, "description": "Rate limit or active job quota"}
+    429: problem("Rate limit reached", rate_limit=SLOW_DOWN)
+}
+# A new build: the rate limit, or three maps of this owner in progress already.
+BUILD_LIMITS: dict[int | str, dict[str, Any]] = {
+    429: problem("Rate limit or the quota of maps in progress", rate_limit=SLOW_DOWN, busy=BUSY)
 }
 UNAUTHORIZED: dict[int | str, dict[str, Any]] = {
-    401: {"model": schemas.Problem, "description": "No session and no device key"}
+    401: problem("No session and no device key", not_signed_in=NOT_SIGNED_IN)
 }
-NOT_FOUND: dict[int | str, dict[str, Any]] = {
-    404: {"model": schemas.Problem, "description": "No such job for this caller"}
+PHONE_ONLY_ERROR: dict[int | str, dict[str, Any]] = {
+    403: problem("A browser session called an operation of the phone app", phone_only=PHONE_ONLY)
 }
+
+
+def not_found(description: str, **texts: str) -> dict[int | str, dict[str, Any]]:
+    return {404: problem(description, **texts)}
 
 
 # bucket: (requests, window in seconds)
@@ -71,7 +128,7 @@ class AppContext:
     def throttle(self, bucket: str, key: str) -> None:
         if not self.limits[bucket].allow(key):
             RATE_LIMITED.labels(bucket).inc()
-            raise TooMany("Too many requests. Try again in a few minutes.")
+            raise TooMany(SLOW_DOWN)
 
     def set_session(self, response: Response, session: str) -> None:
         response.set_cookie(
@@ -92,24 +149,32 @@ def client_ip(request: Request) -> str:
     return client_key(request.client.host if request.client else None)
 
 
-def caller(
-    request: Request,
-    authorization: str | None = Header(default=None),
-) -> Caller:
-    """The phone by its device key or the browser by its session cookie."""
+def _identify(request: Request) -> Caller:
     ctx = context(request)
     with ctx.units.begin() as db:
         who = access.identify(
-            db, authorization, request.cookies.get(SESSION_COOKIE), ctx.device_keys
+            db,
+            request.headers.get("authorization"),
+            request.cookies.get(SESSION_COOKIE),
+            ctx.device_keys,
         )
     if who is None:
-        raise NotSignedIn(
-            "You are not signed in. Open the sign-in page and scan its QR code "
-            "with the NVC Maps app."
-        )
+        raise NotSignedIn(NOT_SIGNED_IN)
     return who
 
 
-def device_only(who: Caller) -> None:
+def caller(
+    request: Request,
+    _key: object = Security(DEVICE_KEY),
+    _session: object = Security(BROWSER_SESSION),
+) -> Caller:
+    """The phone by its device key or the browser by its session cookie."""
+    return _identify(request)
+
+
+def phone(request: Request, _key: object = Security(DEVICE_KEY)) -> Caller:
+    """The phone app only: a browser session is refused with 403."""
+    who = _identify(request)
     if not who.by_device_key:
-        raise NotAllowed("Only the NVC Maps app on your phone can do this.")
+        raise NotAllowed(PHONE_ONLY)
+    return who

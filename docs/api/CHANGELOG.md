@@ -1,0 +1,120 @@
+# Changelog
+
+The release notes of the HTTP contract of the NVC Maps job service. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the version is the `info.version` of
+[reference/openapi.json](reference/openapi.json) and follows
+[Semantic Versioning](https://semver.org/) as [concepts/versioning.md](concepts/versioning.md)
+describes. How a change is made is in the same page.
+
+## [1.0.0] - 2026-11-19
+
+The first documented contract. No operation or field changed; the phone-only operations answer
+`401`/`403` instead of `422` to a malformed body from a browser (see Changed).
+
+### Added
+
+- OpenAPI 3.1 document generated from the code, with `info.version` `1.0.0`, an overview, two
+  servers (the Azure server for reviews and the local stack) and five tags: `Devices`, `Sign-in`,
+  `Computers`, `Jobs`, `Samples`.
+- Three security schemes: `deviceKey` (HTTP bearer), `browserSession` (cookie `nvc_session`),
+  `pairingCookie` (cookie `nvc_pairing`). Every operation names who may call it; the three open
+  operations declare `security: []`.
+- `operationId` equal to the route function name (`list_jobs`, `create_job`, ...).
+- Examples for every error status (except `422`) of every operation, quoted from the constants the service
+  sends, and examples in the data models.
+- Descriptions of fields, parameters and operations; the status filter of `GET /api/jobs` and the
+  file names of `GET /api/jobs/{job_id}/files/{name}` are described.
+- Generated reference: [reference/endpoints.md](reference/endpoints.md) with
+  `nvc-service api-docs`; a pytest drift test; the CI job "API document" with Redocly CLI 2.73.0.
+- Guides, concepts, architecture, runnable examples:
+  [README.md](README.md).
+
+### Changed
+
+- The phone-only operations (`inspect_pairing`, `approve_pairing`, `list_computers`,
+  `disconnect_computer`) check the device key before they read the body: a missing credential is
+  `401` and a browser session `403`.
+
+### Not in the contract
+
+- `GET /t/{token}` (the reviewer link, a redirect), `GET /api/health`, `GET /metrics` and the
+  files of the web client are not part of the OpenAPI document.
+
+## Earlier history
+
+Before 1.0.0 the contract was not versioned; the entries below are summarised from the history of
+`src/nvc/service/api` and `src/nvc/service/schemas.py` (`git log`). Versions 0.x are labels given
+afterwards.
+
+## [0.4.1] - 2026-11-19
+
+### Changed
+
+- Opening the reviewer link in a browser that is already signed in keeps its session: a link on
+  another site cannot sign it out of the phone's maps, and a reviewer who opens the link again
+  keeps the workspace and its builds.
+
+- The daily purge also deletes expired sessions, spent or expired one-time links, and
+  long-expired pairings instead of keeping them.
+
+## [0.4.0] - 2026-11-18
+
+### Changed
+
+- The service is layered (routes, domain, repositories); the OpenAPI document was byte-identical
+  to the one before.
+- Unexpected errors answer a JSON `500` with `{"detail": ...}`; every answer carries
+  `X-Request-ID`.
+- Builds go through a RabbitMQ queue: a job published after commit, redelivered once when a
+  worker dies.
+- Device key lookups and `GET /api/jobs` are cached in Redis; rate limits are shared by all API
+  processes.
+
+### Added
+
+- Prometheus metrics at `/metrics` (inside the compose network).
+
+## [0.3.1] - 2026-11-18
+
+### Changed
+
+- Every write but the capture upload is limited to 64 KB before it is parsed (`413`); an upload
+  without a device key or a session is refused before it is read (`401`); a streamed body that
+  grows too large gets `413`.
+- The cap of three active builds holds for requests that arrive together.
+- Only phone sessions upload captures.
+- Rate limits forget idle keys and count an IPv6 client per `/64`.
+
+## [0.3.0] - 2026-11-16
+
+### Added
+
+- QR sign-in: `POST /api/pairings`, `POST /api/pairings/claim`, `POST /api/pairings/inspect`,
+  `POST /api/pairings/approve`, with the 8 character code.
+- `GET /api/computers`, `DELETE /api/computers/{computer_id}` and sign-out of a browser.
+- The reviewer link `GET /t/{token}`: a guest workspace with sample captures;
+  `GET /api/samples`, `POST /api/samples/{sample_id}/build`.
+
+### Changed
+
+- Messages and rejection texts are in English.
+- Reviewers cannot upload their own files.
+
+### Removed
+
+- E-mail links.
+
+## [0.2.0] - 2026-11-12
+
+### Changed
+
+- The service keeps its data in PostgreSQL (migrations, roles, status view); job answers read a
+  status view. Response models in `schemas.py` were extended.
+
+## [0.1.0] - 2026-11-03
+
+### Added
+
+- The first job service: a FastAPI API with device keys, one-time browser links, a test link for
+  the reference jobs, upload of a capture bundle, job status, package files, rate limits and a
+  size limit, with a build worker and a Docker image.

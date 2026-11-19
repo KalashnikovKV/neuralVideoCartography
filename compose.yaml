@@ -104,7 +104,10 @@ services:
     platform: linux/amd64
     build: .
     image: nvc-service:local
-    environment: *service-env
+    environment:
+      <<: *service-env
+      # Swagger UI at /api/docs and the document at /api/openapi.json: the API reference.
+      NVC_API_DOCS: "1"
     volumes:
       - storage:/data
     depends_on:

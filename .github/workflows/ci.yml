@@ -5,6 +5,13 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Run by hand from the Actions tab, e.g. before a deploy.
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the run of the older one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 # The checks only read the code: the workflow token gets no write access.
 permissions:
@@ -21,9 +28,12 @@ jobs:
       - name: Install ruff
         run: pip install "ruff==0.16.1"
       - name: Ruff check
-        run: ruff check src tests
+        # Findings also show up as annotations on the lines of the pull request.
+        run: ruff check --output-format=github src tests
       - name: Ruff format
         run: ruff format --check src tests
+      - name: Summary
+        run: echo "Ruff — lint and format of src and tests — passed" >> "$GITHUB_STEP_SUMMARY"
 
   test:
     name: Test
@@ -56,8 +66,16 @@ jobs:
       NVC_TEST_DATABASE_URL: postgresql://postgres@postgres:5432/postgres
       NVC_TEST_REDIS_URL: redis://redis:6379/0
       NVC_TEST_RABBITMQ_URL: amqp://test:test@rabbitmq:5672/%2F
+      PIP_CACHE_DIR: /github/home/.cache/pip
     steps:
       - uses: actions/checkout@v4
+      - name: Cache downloaded packages
+        # Open3D and OpenCV are hundreds of MB: they come from the cache unless pyproject.toml changed.
+        uses: actions/cache@v4
+        with:
+          path: /github/home/.cache/pip
+          key: pip-${{ runner.os }}-py312-${{ hashFiles('pyproject.toml') }}
+          restore-keys: pip-${{ runner.os }}-py312-
       - name: Install system libraries for OpenCV and Open3D
         run: apt-get update && apt-get install -y --no-install-recommends libgl1 libgomp1 libglib2.0-0
       - name: Install package
@@ -70,8 +88,61 @@ jobs:
         # Known advisories in anything installed fail the build (the package itself is skipped).
         run: pip-audit --skip-editable --progress-spinner off
       - name: Pytest with coverage
-        # Fails below 70 % of the package (fail_under in pyproject.toml).
-        run: pytest -q --cov --cov-report=term
+        # Fails below 70 % of the package (fail_under in pyproject.toml). The tests include
+        # the check that docs/api/reference is what the code generates.
+        run: >
+          pytest -q --cov --cov-report=term --cov-report=xml:reports/coverage.xml
+          --junitxml=reports/junit.xml
+      - name: Summary
+        if: always()
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          junit = Path("reports/junit.xml")
+          if junit.exists():
+              suite = ET.parse(junit).getroot()
+              suite = suite if suite.tag == "testsuite" else suite.find("testsuite")
+              total, failed = int(suite.get("tests")), int(suite.get("failures"))
+              errors, skipped = int(suite.get("errors")), int(suite.get("skipped"))
+              print("| Tests | Passed | Failed | Errors | Skipped |")
+              print("| --- | --- | --- | --- | --- |")
+              passed = total - failed - errors - skipped
+              print(f"| {total} | {passed} | {failed} | {errors} | {skipped} |")
+          coverage = Path("reports/coverage.xml")
+          if coverage.exists():
+              rate = float(ET.parse(coverage).getroot().get("line-rate"))
+              print(f"\nLine coverage of the package: **{rate:.1%}** (the build fails below 70 %)")
+          EOF
+      - name: Build the package
+        run: pip wheel --no-deps --wheel-dir dist .
+      - name: Keep the test reports and the package
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: service-${{ github.sha }}
+          path: |
+            reports/
+            dist/*.whl
+          retention-days: 30
+
+  api:
+    name: API document
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Lint the OpenAPI document with Redocly
+        # The recommended rule set (redocly.yaml); an error fails the build.
+        run: npx --yes @redocly/cli@2.73.0 lint docs/api/reference/openapi.json
+      - name: Keep the API reference
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-reference-${{ github.sha }}
+          path: docs/api/reference/
 
   monitoring:
     name: Monitoring config
@@ -96,11 +167,23 @@ jobs:
 
   image:
     name: Docker image
-    needs: test
+    needs: [test, api]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build the API and worker image
-        run: docker build -t nvc-service:ci .
+        # Tagged with the commit and labelled with it: an image always says what code it holds.
+        run: >
+          docker build
+          --tag "nvc-service:${GITHUB_SHA::12}"
+          --label "org.opencontainers.image.revision=${GITHUB_SHA}"
+          --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          .
       - name: Check the geometry and service imports
-        run: docker run --rm nvc-service:ci python -c "import cv2, open3d, fastapi, nvc.service.api, nvc.service.worker"
+        run: >
+          docker run --rm "nvc-service:${GITHUB_SHA::12}"
+          python -c "import cv2, open3d, fastapi, nvc.service.api, nvc.service.worker"
+      - name: Summary
+        run: |
+          size=$(docker image inspect "nvc-service:${GITHUB_SHA::12}" --format '{{.Size}}')
+          echo "Image \`nvc-service:${GITHUB_SHA::12}\` built and started: $((size / 1024 / 1024)) MB" >> "$GITHUB_STEP_SUMMARY"

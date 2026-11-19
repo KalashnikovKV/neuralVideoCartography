@@ -30,7 +30,8 @@ A FastAPI service in three layers with PostgreSQL behind SQLAlchemy 2.0 ORM, and
 worker process that takes jobs from RabbitMQ and runs each build in a child process with a time
 and memory limit. Redis caches what is polled every few seconds and holds the rate limits that
 all API processes share. Prometheus collects the metrics of the API, the worker and the broker,
-Grafana shows them, Alertmanager sends alerts to Telegram. Every part is its own container
+Grafana shows them, Alertmanager groups the alerts (and can send them to Telegram when a bot is
+set up). Every part is its own container
 (`compose.yaml`).
 
 ### Alternatives Considered
@@ -53,8 +54,8 @@ Grafana shows them, Alertmanager sends alerts to Telegram. Every part is its own
   job, not the service. The child process gets no database settings.
 - Routes contain no SQL and no rules: a rule changes in `domain/`, a query in `repositories/`.
 - The OpenAPI document is generated from the code; the browser client generates its types from it.
-- Tests run against a real PostgreSQL with the real roles, triggers and views (214 tests,
-  80 % coverage).
+- Tests run against a real PostgreSQL with the real roles, triggers and views (234 tests,
+  81 % coverage).
 
 **Negative:**
 
@@ -100,7 +101,7 @@ src/nvc/service/
 └── cli.py                  nvc-service: api, worker, migrate, links, references, purge, erasure
 db/                         migrations (plain SQL), roles, seed data — see docs/database.md
 deploy/monitoring/          Prometheus scrape config and alert rules (with unit tests),
-                            Alertmanager → Telegram, Grafana datasource and dashboard
+                            Alertmanager (optional Telegram), Grafana datasource, dashboard
 ```
 
 ### Architecture
@@ -134,7 +135,7 @@ flowchart TB
   prom["Prometheus"] -.->|"/metrics"| api
   prom -.-> worker
   prom -.-> mq
-  prom --> am["Alertmanager"] -->|"Telegram"| oncall(["On call"])
+  prom --> am["Alertmanager"] -.->|"Telegram, if set up"| oncall(["On call"])
   grafana["Grafana"] --> prom
 ```
 
@@ -276,7 +277,7 @@ with self.units.begin() as db:
 | 7   | Global error handling                         | ✅     | `api/errors.py` for domain errors, `logs.RequestContext` for the rest                                    |
 | 8   | Structured logging                            | ✅     | JSON lines with request id or job id (`logs.py`)                                                         |
 | 9   | Production deployment, reachable from outside | ✅     | Azure VM, https://nvc-maps.polandcentral.cloudapp.azure.com, Let's Encrypt; `deploy/azure/server.sh`   |
-| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 214 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` 80 %, fails under 70 % (CI)            |
+| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 234 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` 81 %, fails under 70 % (CI)            |
 | 11  | No paid libraries                             | ✅     | All dependencies are open source                                                                         |
 | 12  | No vulnerable packages                        | ✅     | `pip-audit` clean; runs in CI; floors in `pyproject.toml` close past advisories                          |
 | 13  | Version control                               | ✅     | Git history on GitHub                                                                                    |
@@ -317,7 +318,7 @@ with self.units.begin() as db:
 | Monitoring                  | ✅     | Prometheus scrapes the API, the worker and RabbitMQ; Grafana dashboard `NVC Maps service` (30 panels) |
 | Log management              | ⚠️     | Structured JSON logs ready for a collector; no ELK or Loki deployed                                   |
 | Request tracing             | ⚠️     | nginx's `X-Request-ID` reaches the API logs; the worker logs the job id, not the request id          |
-| Alerting                    | ✅     | 9 rules (API, worker or broker down, 5xx share, slow API, failing builds, backlog, memory) with unit tests; Alertmanager → Telegram |
+| Alerting                    | ✅     | 9 rules (API, worker or broker down, 5xx share, slow API, failing builds, backlog, memory) with unit tests; Alertmanager, Telegram receiver optional |
 | Quality gates               | ⚠️     | Lint, audit, 70 % coverage gate, alert-rule tests in CI; no SonarQube, no deploy step to gate         |
 
 **Legend:** ✅ implemented · ⚠️ partial · ❌ not implemented

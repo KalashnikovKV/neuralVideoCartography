@@ -34,6 +34,9 @@ def main(argv: list[str] | None = None) -> int:
     api.add_argument("--port", type=int, default=8000)
     commands.add_parser("worker", help="Run the build worker")
     commands.add_parser("openapi", help="Print the OpenAPI document (nvc-walk generates types)")
+    commands.add_parser(
+        "api-docs", help="Write docs/api/reference: openapi.json and endpoints.md from the code"
+    )
     login = commands.add_parser(
         "login-link", help="One-time browser link for a device (a new device without --key)"
     )
@@ -89,6 +92,13 @@ def main(argv: list[str] | None = None) -> int:
         # The engine is created but never connects: no database is needed for the schema.
         app = create_app(replace(settings, database_url="postgresql://openapi@localhost/none"))
         print(json.dumps(app.openapi(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "api-docs":
+        from nvc.service.apidoc import write
+
+        for path in write(Path.cwd()):
+            print(path)
         return 0
 
     if args.command == "schema-sql":

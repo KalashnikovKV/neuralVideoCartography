@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Path, Query, Response, UploadFile
 from pydantic import TypeAdapter
 
 from nvc.service import schemas
-from nvc.service.api.context import NOT_FOUND, TOO_MANY, UNAUTHORIZED, AppContext, caller, context
+from nvc.service.api.context import (
+    BUILD_LIMITS,
+    NOT_SIGNED_IN,
+    UNAUTHORIZED,
+    AppContext,
+    caller,
+    context,
+    not_found,
+    problem,
+)
+from nvc.service.domain import jobs as domain
 from nvc.service.domain.access import Caller
 from nvc.service.domain.jobs import Added
 from nvc.service.models import JobView
 
-router = APIRouter()
+router = APIRouter(tags=["Jobs"])
+
+NO_MAP = not_found("No such job for this caller", not_found=domain.NO_MAP)
 
 # FastAPI writes a response model with pydantic's dump_json; the cached answer is written the
 # same way, so it is byte-identical to an answer FastAPI would render itself.
@@ -57,16 +69,55 @@ def added_out(added: Added, response: Response) -> schemas.Job:
     status_code=201,
     responses={
         200: {"model": schemas.Job, "description": "The same bundle was sent before"},
-        400: {"model": schemas.BundleRejected, "description": "Bundle lacks parts"},
-        403: {"model": schemas.Problem, "description": "Only a phone session adds captures"},
-        413: {"model": schemas.Problem, "description": "Bundle is too large"},
-        **UNAUTHORIZED,
-        **TOO_MANY,
+        400: {
+            "model": schemas.BundleRejected,
+            "description": "Not a capture bundle, or it lacks parts",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "missing_parts": {
+                            "value": {
+                                "detail": {
+                                    "missing": ["LiDAR depth"],
+                                    "message": "The capture is missing: LiDAR depth.",
+                                }
+                            }
+                        },
+                        "not_a_zip": {
+                            "value": {
+                                "detail": {
+                                    "missing": [],
+                                    "message": "This file is not a zip archive.",
+                                }
+                            }
+                        },
+                    }
+                }
+            },
+        },
+        401: problem(
+            "No device key or session",
+            no_credentials="Sign in to add a capture.",
+            not_signed_in=NOT_SIGNED_IN,
+        ),
+        403: problem(
+            "A reviewer or reference workspace cannot add captures",
+            not_a_phone=domain.PHONE_UPLOADS,
+        ),
+        413: problem("Bundle is too large", too_large=domain.TOO_LARGE),
+        **BUILD_LIMITS,
     },
 )
 def create_job(
     response: Response,
-    bundle: UploadFile = File(...),
+    bundle: UploadFile = File(
+        ...,
+        description=(
+            "The capture as one zip: `video.mp4`, `poses.json`, `metadata.json` and "
+            "`depth/index.json` with its depth frames, at the root or in one folder; "
+            "up to 400 MB."
+        ),
+    ),
     who: Caller = Depends(caller),
     ctx: AppContext = Depends(context),
 ) -> schemas.Job:
@@ -82,11 +133,17 @@ def create_job(
 
 @router.get("/api/jobs", responses=UNAUTHORIZED)
 def list_jobs(
-    status: schemas.JobStatus | None = None,
+    status: schemas.JobStatus | None = Query(
+        default=None, description="Only the jobs with this status"
+    ),
     who: Caller = Depends(caller),
     ctx: AppContext = Depends(context),
 ) -> list[schemas.Job]:
-    """Jobs of the caller, newest first."""
+    """Jobs of the caller, newest first.
+
+    The whole list in one answer: jobs are kept 90 days and a phone has a few dozen at most.
+    While a map is being built the phone app asks every 5 seconds, the browser every 3.
+    """
 
     def load() -> str:
         jobs = [job_out(view) for view in ctx.jobs.list(who.owner_id, status)]
@@ -96,10 +153,16 @@ def list_jobs(
     return Response(answer, media_type="application/json")  # type: ignore[return-value]
 
 
-@router.get("/api/jobs/{job_id}", responses={**UNAUTHORIZED, **NOT_FOUND})
+JOB_ID = Path(
+    description="The id of the job, `job_` and 12 hex digits", examples=["job_78c2867cf325"]
+)
+
+
+@router.get("/api/jobs/{job_id}", responses={**UNAUTHORIZED, **NO_MAP})
 def get_job(
-    job_id: str, who: Caller = Depends(caller), ctx: AppContext = Depends(context)
+    job_id: str = JOB_ID, who: Caller = Depends(caller), ctx: AppContext = Depends(context)
 ) -> schemas.Job:
+    """One job of the caller; a job of another owner answers 404, like one that does not exist."""
     return job_out(ctx.jobs.get(who.owner_id, job_id))
 
 
@@ -107,15 +170,41 @@ def get_job(
     "/api/jobs/{job_id}/files/{name}",
     response_class=Response,
     responses={
-        200: {"description": "Package file", "content": {"application/octet-stream": {}}},
-        409: {"model": schemas.Problem, "description": "The job is not a success"},
+        200: {
+            "description": "The file, with its media type",
+            "content": {
+                "model/gltf-binary": {"schema": {"type": "string", "format": "binary"}},
+                "application/json": {"schema": {"type": "object"}},
+                "image/jpeg": {"schema": {"type": "string", "format": "binary"}},
+                "application/zip": {"schema": {"type": "string", "format": "binary"}},
+            },
+        },
+        409: problem("The job is not a success", not_ready=domain.NOT_READY),
         **UNAUTHORIZED,
-        **NOT_FOUND,
+        404: problem(
+            "No such job for this caller, or no such file",
+            not_found=domain.NO_MAP,
+            no_file=domain.NO_SUCH_FILE,
+        ),
     },
 )
 def job_file(
-    job_id: str, name: str, who: Caller = Depends(caller), ctx: AppContext = Depends(context)
+    job_id: str = JOB_ID,
+    name: str = Path(
+        description=(
+            "`map.glb`, `collision.glb`, `manifest.json`, `bounds.json`, `report.json` (the "
+            "package), `package.zip` (the five in one archive), `frame.jpg` and `frame.json` "
+            "(a photo of the place and its camera)"
+        ),
+        examples=["map.glb"],
+    ),
+    who: Caller = Depends(caller),
+    ctx: AppContext = Depends(context),
 ) -> Response:
-    """Package files of a successful job; a failed job has nothing to download."""
+    """Package files of a successful job; a failed job has nothing to download.
+
+    `package.zip` comes as an attachment named after the job. The files are the same for the
+    life of the job: they never change once it succeeded.
+    """
     found = ctx.jobs.file(who.owner_id, job_id, name)
     return ctx.store.response(found.storage_key, found.media_type, found.download_name)

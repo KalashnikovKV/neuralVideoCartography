@@ -5,14 +5,25 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Response
 
 from nvc.service import schemas
-from nvc.service.api.context import NOT_FOUND, TOO_MANY, UNAUTHORIZED, AppContext, caller, context
+from nvc.service.api.context import (
+    BUILD_LIMITS,
+    UNAUTHORIZED,
+    AppContext,
+    caller,
+    context,
+    not_found,
+    problem,
+)
 from nvc.service.api.routes.jobs import added_out
+from nvc.service.domain import jobs as domain
 from nvc.service.domain.access import Caller
 
-router = APIRouter()
+router = APIRouter(tags=["Samples"])
+
+REVIEWERS_ONLY = {403: problem("Not a reviewer workspace", not_a_reviewer=domain.REVIEWERS_ONLY)}
 
 
-@router.get("/api/samples", responses={**UNAUTHORIZED, 403: {"model": schemas.Problem}})
+@router.get("/api/samples", responses={**UNAUTHORIZED, **REVIEWERS_ONLY})
 def list_samples(
     who: Caller = Depends(caller), ctx: AppContext = Depends(context)
 ) -> list[schemas.SampleCapture]:
@@ -42,8 +53,9 @@ def list_samples(
     responses={
         200: {"model": schemas.Job, "description": "This sample was built here before"},
         **UNAUTHORIZED,
-        **NOT_FOUND,
-        **TOO_MANY,
+        **REVIEWERS_ONLY,
+        **not_found("No such sample", not_found=domain.NO_SAMPLE),
+        **BUILD_LIMITS,
     },
 )
 def build_sample(
@@ -52,7 +64,10 @@ def build_sample(
     who: Caller = Depends(caller),
     ctx: AppContext = Depends(context),
 ) -> schemas.Job:
-    """Copy a sample capture into the reviewer's workspace and queue its build."""
+    """Copy a sample capture into the reviewer's workspace and queue its build.
+
+    A sample already built in this workspace answers 200 with that job instead of a new one.
+    """
     ctx.jobs.check_reviewer(who)
     ctx.throttle("uploads", who.owner_id)
     return added_out(ctx.jobs.build_sample(who.owner_id, sample_id), response)
