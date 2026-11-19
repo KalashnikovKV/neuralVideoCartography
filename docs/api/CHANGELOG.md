@@ -106,6 +106,11 @@ afterwards.
 
 ## [0.2.0] - 2026-11-12
 
+### Added
+
+- `frame.jpg` and `frame.json` package files: a photo of the place and its camera.
+- Sending the same capture after a service error queues it again.
+
 ### Changed
 
 - The service keeps its data in PostgreSQL (migrations, roles, status view); job answers read a

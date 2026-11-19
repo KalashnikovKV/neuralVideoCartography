@@ -239,7 +239,7 @@ job state diagram, dependency map. The sign-in flows are told step by step in
 | 10 | Cross-service contract explanations (multi-service API) | ✅ | The API and the worker share a contract through the `jobs` table and the `builds` queue (a message carries only a job id): [architecture.md](architecture.md) |
 | 11 | API linting or schema validation | ✅ | Redocly CLI in CI; `tests/unit/test_api_docs.py` (drift, access table, example validation) |
 | 12 | Contract testing (for example Pact) | ❌ | No consumer-driven contracts. The nearest thing is the drift test and the generated TypeScript types in `nvc-walk` that fail to compile when the contract changes |
-| 13 | Auto-generated examples | ✅ | Examples come from the models and the code constants; `examples/responses/` holds answers captured from the running service |
+| 13 | Auto-generated examples | ⚠️ | Error examples are generated from the code constants; model examples are written by hand and validated by a test; `examples/responses/` holds answers captured from the running service |
 | 14 | API mock server | ❌ | None. The real stack runs locally with one command |
 | 15 | Developer sandbox environment | ⚠️ | The local stack (`docker compose up --build`) and, on demand, the Azure server with the reviewer link. No always-on public sandbox |
 

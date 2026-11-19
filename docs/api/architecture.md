@@ -121,6 +121,11 @@ sequenceDiagram
     D->>DB: insert capture and job queued, commit
     D->>Q: publish job id
     A-->>P: 201 Job (queued)
+  else seen, failed by the service itself
+    D->>S: store the zip again
+    D->>DB: queue the same job again, commit
+    D->>Q: publish job id
+    A-->>P: 201 Job (queued again)
   else seen before
     A-->>P: 200 Job (existing)
   end
@@ -131,12 +136,11 @@ sequenceDiagram
   W->>S: store package files
   W->>DB: metrics, files, status success or fail
   W->>Q: ack
-  loop every 5 s (phone) or 3 s (browser)
-    P->>A: GET /api/jobs/job_id
-    A-->>P: 200 Job (status)
+  loop every 5 s while a job is in progress
+    P->>A: GET /api/jobs
+    A-->>P: 200 Job list (statuses)
   end
-  P->>A: GET /api/jobs/job_id/files/package.zip
-  A-->>P: 200 file
+  Note over P,A: A signed-in browser of the same owner polls GET /api/jobs/job_id every 3 s<br/>and downloads GET /api/jobs/job_id/files/package.zip
 ```
 
 ## Sequence 2: QR sign-in of a browser
@@ -174,12 +178,13 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
   participant T as Service team
+  participant C as nvc-service CLI
   participant R as Reviewer browser
   participant A as API
   participant DB as PostgreSQL
-  T->>A: nvc-service test-link (command line)
-  A->>DB: new test link, the old one and reviewer sessions end
-  A-->>T: prints PUBLIC_URL/t/token
+  T->>C: nvc-service test-link
+  C->>DB: new test link, the old one and reviewer sessions end
+  C-->>T: prints PUBLIC_URL/t/token
   T-->>R: sends the link
   R->>A: GET /t/token
   alt browser already has a live session
