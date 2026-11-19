@@ -756,3 +756,19 @@ def test_active_job_cap_holds_for_requests_that_arrive_together(
     with connect(settings.database_url).begin() as conn:
         queued = conn.execute(select(jobs.c.id).where(jobs.c.status == "queued")).all()
     assert len(queued) == 3
+
+
+def test_the_broker_client_logs_only_its_warnings() -> None:
+    from nvc.service.logs import configure_logging
+
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        configure_logging()
+        assert not logging.getLogger("pika.connection").isEnabledFor(logging.INFO)
+        assert logging.getLogger("pika.connection").isEnabledFor(logging.WARNING)
+        assert logging.getLogger("nvc.worker").isEnabledFor(logging.INFO)
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)
+        logging.getLogger("pika").setLevel(logging.NOTSET)

@@ -10,8 +10,10 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 # Dependencies in their own layer, from pyproject.toml alone: a code change does not
 # download Open3D and OpenCV again; the pip cache mount keeps wheels between builds.
+# The base image's pip has published advisories: the image ships a current one.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    mkdir -p src/nvc && touch src/nvc/__init__.py \
+    python -m pip install --upgrade "pip>=26.2" \
+    && mkdir -p src/nvc && touch src/nvc/__init__.py \
     && pip install ".[service,worker]" \
     && pip uninstall -y neural-video-cartography \
     && rm -rf src build

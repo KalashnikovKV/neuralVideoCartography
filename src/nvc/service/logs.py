@@ -75,6 +75,9 @@ def configure_logging(level: int = logging.INFO) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+    # The broker client reports every connection it opens and closes at INFO: only its
+    # warnings and errors are worth a line.
+    logging.getLogger("pika").setLevel(logging.WARNING)
 
 
 @contextmanager
