@@ -250,7 +250,7 @@ and `docs/backend.md`.
 | Restore check | `server.sh restore-check` downloads the newest backup, restores it into a scratch database `nvc_restore_check`, counts `jobs` and `owners`, and drops the scratch database |
 | Rollback | `server.sh rollback` returns to the previous release; migrations only add |
 
-Result of the restore check on 2026-11-20: <filled in after the run>
+Result of the restore check on 2026-11-20: the deploy of `18ebe0b` uploaded `db-backups/nvc-20261120T135513Z-18ebe0b.dump` (89 896 bytes); `server.sh restore-check` downloaded it, restored it into the scratch database `nvc_restore_check` and counted `restored: 2 jobs, 1 owners` (the reference workspace with the samples S1 and N1), then dropped the scratch database. The same deploy wrote `.env` from the vault: `7 secrets from kv-nvcmaps-4ou66brv, 4 settings`.
 
 ### Security Measures
 
@@ -329,7 +329,6 @@ Legend: ✅ fully implemented, ⚠️ partially, ❌ not implemented.
 | One VM, no auto-scaling | A VM failure means downtime; a deploy has a short downtime | A second VM behind a load balancer, or Container Apps, at a higher cost |
 | Database runs on the VM, not as a managed service | Data is lost with the disk unless a backup exists; backups are made only at deploy or by hand | PostgreSQL Flexible Server; a scheduled `server.sh backup` |
 | Restore check is a count of rows | It proves a backup can be read, not that the data is complete | Compare checksums or run the test suite against the restored copy |
-| Result of the restore check on 2026-11-20 is not filled in | See the placeholder in "Reliability" | Run `server.sh restore-check` and paste the line |
 | CI does not run `what-if` or deploy the template | Only lint and build are checked in CI; a wrong parameter is found at `plan` time | OIDC login from GitHub, which would put cloud access in GitHub (a choice recorded in `docs/ci-cd.md`) |
 | Key Vault and storage accept connections from any address | Access still needs an Entra ID identity with a role; there is no private endpoint | Private endpoints or a service endpoint to the subnet (billed) |
 | No Key Vault purge protection is set in the template | A deleted vault can be purged within the 7 days of soft delete | `enablePurgeProtection: true` (cannot be undone) |
