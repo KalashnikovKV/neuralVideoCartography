@@ -20,6 +20,7 @@ param name string = 'nvc-maps'
 @description('2 vCPU, 4 GB of memory; cloud-init adds 2 GB of swap for the builds')
 param vmSize string = 'Standard_B2als_v2'
 
+@description('The admin user; cloud-init.yaml adds the user nvc to the docker group: change both together')
 param adminUsername string = 'nvc'
 
 @description('The owner\'s public SSH key (~/.ssh/nvc_maps_azure.pub); there is no password login')
@@ -191,6 +192,8 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' = {
     enableRbacAuthorization: true
     enableSoftDelete: true
     softDeleteRetentionInDays: 7
+    // A deleted vault cannot be purged before those 7 days: secrets cannot be lost at once.
+    enablePurgeProtection: true
     publicNetworkAccess: 'Enabled'
   }
 }

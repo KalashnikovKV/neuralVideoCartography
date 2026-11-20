@@ -27,13 +27,19 @@ from nvc.service.storage import LocalStore  # noqa: E402
 
 
 def bundle_bytes(*, depth: bool = True, folder: str = "", salt: str = "") -> bytes:
+    """The same arguments give the same bytes: every entry has a fixed date, not the current time
+    (two zips made across a 2-second boundary would otherwise differ and look like new captures)."""
     buffer = io.BytesIO()
+
+    def entry(name: str, data: str | bytes) -> None:
+        archive.writestr(zipfile.ZipInfo(f"{folder}{name}", date_time=(2026, 1, 1, 0, 0, 0)), data)
+
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(f"{folder}video.mp4", b"video" + salt.encode())
-        archive.writestr(f"{folder}poses.json", "{}")
-        archive.writestr(f"{folder}metadata.json", "{}")
+        entry("video.mp4", b"video" + salt.encode())
+        entry("poses.json", "{}")
+        entry("metadata.json", "{}")
         if depth:
-            archive.writestr(f"{folder}depth/index.json", "{}")
+            entry("depth/index.json", "{}")
     return buffer.getvalue()
 
 
