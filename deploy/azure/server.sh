@@ -139,6 +139,15 @@ rebuild() {
   return 1
 }
 
+# The server's own settings that compose cannot set: the journal with the container logs keeps
+# 30 days. Installed only when the file in the repository differs from the one on the server.
+host_setup() {
+  local source=$REMOTE/neuralVideoCartography/deploy/azure/journald-retention.conf
+  local target=/etc/systemd/journald.conf.d/90-nvc-retention.conf
+  on_server "cmp -s $source $target || { sudo install -D -m 644 $source $target \
+    && sudo systemctl restart systemd-journald && echo 'journal: logs are kept 30 days, at most 1 GB'; }"
+}
+
 # The commits that run on the server now.
 revisions() {
   on_server "cd $REMOTE && echo neuralVideoCartography \$(cat neuralVideoCartography/REVISION 2>/dev/null) \
@@ -278,6 +287,7 @@ deploy() {
   echo "shipping neuralVideoCartography ${service} and nvc-walk ${web}…"
   ship "$REPO" neuralVideoCartography
   ship "$WEB_REPO" nvc-walk
+  host_setup
   sync_grafana_password
   env_from_vault
   # The database as it was before this release's migrations run.

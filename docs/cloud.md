@@ -235,7 +235,7 @@ the subscription. No other billed resources exist in the group.
 | Dashboard | Grafana, `NVC Maps service` |
 | Alerts | Alertmanager with 9 rules (API, worker or broker down, 5xx share, slow API, failing builds, backlog, memory), each with a `promtool` unit test run in CI. A Telegram receiver is optional and not configured |
 | Access | Only through an SSH tunnel: `server.sh tunnel` |
-| Logs | JSON logs of every container: `server.sh logs [service]` (last 100 lines) |
+| Logs | JSON logs of every container go to the server's journal (`logging: journald` in `deploy/azure/compose.azure.yaml`), which keeps 30 days and at most 1 GB (`deploy/azure/journald-retention.conf`, installed by `server.sh deploy`): IP addresses are not kept longer than the privacy notice says. Read with `server.sh logs [service]` (last 100 lines) |
 
 Azure Monitor and Log Analytics are not used, for cost. Details: `deploy/monitoring/README.md`
 and `docs/backend.md`.

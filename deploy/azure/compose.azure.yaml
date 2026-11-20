@@ -5,6 +5,13 @@
 # - Every service restarts on its own after the server is switched on again.
 # - The containers share one fixed subnet, so nginx can trust the client address that Caddy
 #   forwards (NVC_TRUSTED_PROXY) and the rate limits see real clients, not Caddy.
+# - Every container logs to the server's journal, which keeps 30 days and at most 1 GB
+#   (journald-retention.conf); `server.sh logs` reads them as before.
+
+x-logging: &journal
+  driver: journald
+  options:
+    tag: "{{.Name}}"
 
 services:
   caddy:
@@ -21,15 +28,42 @@ services:
     depends_on:
       - web
     restart: unless-stopped
+    logging: *journal
 
   web:
     ports: !reset []
     environment:
       NVC_TRUSTED_PROXY: 172.31.250.0/24
     restart: unless-stopped
+    logging: *journal
 
   db:
     restart: unless-stopped
+    logging: *journal
+
+  rabbitmq:
+    logging: *journal
+
+  redis:
+    logging: *journal
+
+  migrate:
+    logging: *journal
+
+  api:
+    logging: *journal
+
+  worker:
+    logging: *journal
+
+  prometheus:
+    logging: *journal
+
+  alertmanager:
+    logging: *journal
+
+  grafana:
+    logging: *journal
 
 networks:
   default:
