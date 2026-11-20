@@ -52,7 +52,7 @@ secret that could reach the server is kept in GitHub. The rubric accepts a manua
 | Self-hosted runner on the Azure VM | Runner sits next to the deploy target | The VM is off most of the time; a runner on the production host runs untrusted pull request code there | Wrong machine, and it needs the VM on for every build |
 | Push images to GHCR or another registry | Build once, deploy the same image everywhere; faster deploy | Needs a registry login on the server and a CI write token; images of 1+ GB to store | One server, so building on it from the shipped source is enough. Images are still built and checked in CI and tagged with the commit |
 | Kubernetes (AKS or k3s) | Rolling updates, self-healing, standard tooling | Cost and weight far above one VM; much to learn and operate | One host, one `compose.yaml`; the rubric says Kubernetes is not needed |
-| Terraform / Pulumi for the VM | Reproducible infrastructure, versioned | One VM created once; another tool and state to keep | The VM was created once with the Azure CLI. This is listed as a limitation |
+| Terraform / Pulumi for the VM | Reproducible infrastructure, versioned | Another tool and a state file to keep | Bicep does the same for Azure without a state file: `deploy/azure/main.bicep` (see `docs/cloud.md`) |
 
 ### Consequences
 
@@ -236,7 +236,7 @@ The jobs form a chain, each `needs:` the one before.
 
 | Command | What it does | Why |
 | --- | --- | --- |
-| `deploy` | `committed` (refuses a repository with uncommitted changes), `ci_passed` (`gh run list --commit <sha> --workflow ci.yml`; the latest run must be `completed success`), `start`, `ship` for both repositories, `ensure_secrets`, `sync_grafana_password`, `rebuild` | A commit that is not pushed, still running or red cannot reach production |
+| `deploy` | `committed` (refuses a repository with uncommitted changes), `ci_passed` (`gh run list --commit <sha> --workflow ci.yml`; the latest run must be `completed success`), `start`, `ship` for both repositories, `sync_grafana_password`, `env_from_vault` (the VM writes `.env` from Key Vault), `backup` (pg_dump to Blob Storage), `rebuild` | A commit that is not pushed, still running or red cannot reach production |
 | `start` | `az vm start` if the VM is not running, renews the SSH firewall rule for the current address, waits for SSH | The VM is off between deploys |
 | `ship` | `git archive HEAD` of the repository over SSH into `<name>.new`, writes `REVISION`, moves the current release to `<name>.prev`, moves `<name>.new` to `<name>` | Only committed code is shipped, the previous release stays for rollback |
 | `rebuild` | `docker compose -f compose.yaml -f deploy/azure/compose.azure.yaml --env-file /opt/nvc-maps/.env up -d --build --remove-orphans`, then `docker image prune -f`; then up to 60 tries, 5 s apart, of `curl https://<host>/api/health` | `migrate` runs first (the API depends on `service_completed_successfully`); the script reports success only after the site answers over HTTPS. If it does not, the script exits with an error and points to `server.sh logs` |
@@ -330,16 +330,16 @@ before a deploy.
 - **Test credentials are throwaway.** `POSTGRES_HOST_AUTH_METHOD: trust`, RabbitMQ `test`/`test`
   and `TELEGRAM_BOT_TOKEN=123456:test` exist only in containers that live for one CI job and
   are not reachable from outside.
-- **Production secrets are made on the server.** `ensure_secrets` creates `/opt/nvc-maps/.env`
-  once with `umask 077`, with passwords from `openssl rand -hex 24` for PostgreSQL, the three
-  database roles, RabbitMQ and Redis. These are never shipped from the developer's computer and
-  never committed. `compose.yaml` refuses to start if one is missing (`${VAR:?set VAR in .env}`).
-  The Grafana password is passed from the local `.env` through standard input, so it does not
-  appear on a command line. The Telegram bot token and chat id are left empty and are filled in
-  on the server by hand if notifications are wanted.
+- **Production secrets live in Azure Key Vault.** `server.sh vault-init` puts them there once
+  (random values for a new environment; the old server `.env` was moved in on 2026-11-20). At
+  each deploy the VM reads them with its managed identity and writes `/opt/nvc-maps/.env`
+  (mode 600) for compose (`deploy/azure/azure_rest.py env`). They are never in git, in CI or in
+  an image. `compose.yaml` refuses to start if one is missing (`${VAR:?set VAR in .env}`). The
+  Grafana password goes from the local `.env` to the vault through a file of mode 600, never on
+  a command line. The Telegram bot token and chat id are empty (alerts are seen in the consoles).
 - **Where secrets live.** The rubric names GitHub Secrets or a similar store. This project has
-  no secret in CI, so GitHub Secrets is not used. The secure store is the server's `.env`
-  (mode 600) and the developer's local `.env`, which is not in git.
+  no secret in CI, so GitHub Secrets is not used. The secure store is Azure Key Vault; the
+  developer's local `.env` (not in git) holds only the local stack's passwords.
 - **Static security analysis.** `pip-audit --skip-editable` in the backend `test` job,
   `npm audit --omit=dev` in `nvc-walk` `check`. The phone app has no audit step.
 - **Deploy access.** SSH key on the developer's computer only; the VM's firewall rule for SSH is
@@ -367,7 +367,7 @@ The steps of `deploy`:
 3. `start`: switch the VM on, renew the SSH rule, wait for SSH.
 4. `ship`: `git archive HEAD` over SSH into `<name>.new`, write `REVISION`, keep the old release
    as `<name>.prev`, switch to the new one.
-5. `ensure_secrets` and `sync_grafana_password`.
+5. `sync_grafana_password`, then `env_from_vault`: the VM writes `.env` from Key Vault with its managed identity; `backup`: the database is dumped to Blob Storage before the rebuild.
 6. `rebuild`: `docker compose ... up -d --build --remove-orphans`. The `migrate` service runs
    `nvc-service migrate` as the schema owner `nvc_admin`; the `api` service starts only after it
    has completed successfully, and the worker after the API is healthy. Then `docker image prune -f`.
@@ -412,7 +412,7 @@ Legend: ✅ fully implemented, ⚠️ partially, ❌ not implemented.
 | 23 | CI reports show linter results | ✅ | Backend: ruff annotations on pull request lines and a summary line. Web and phone: ESLint findings in the step log; a finding fails the step (`--max-warnings 0` in the phone app) |
 | 24 | Cancel deployment on a failed build | ✅ | `ci_passed` in `server.sh` stops `deploy` if CI of either commit is not `completed success` |
 | 25 | Check that the container or server started | ✅ | `rebuild` waits for `https://<host>/api/health`; compose healthchecks and `depends_on: condition: service_healthy`; the image jobs run a smoke command |
-| 26 | Secrets in GitHub Secrets or similar | ⚠️ | No secret is needed in CI, so GitHub Secrets is not used. Server secrets are generated on the server into `/opt/nvc-maps/.env` (mode 600) |
+| 26 | Secrets in GitHub Secrets or similar | ✅ | No secret is needed in CI, so GitHub Secrets is not used. Server secrets are in Azure Key Vault; the VM reads them with its managed identity at deploy (`deploy/azure/server.sh`, `azure_rest.py`) |
 | 27 | No secrets in code or YAML | ✅ | `compose.yaml` takes every secret from `.env`; the only values in YAML are throwaway test credentials of CI containers |
 | 28 | At least one static security analysis | ✅ | `pip-audit` (backend `test`), `npm audit --omit=dev` (web `check`) |
 | 29 | Not allowed: manual upload of artifacts | ✅ | Artifacts are uploaded by `actions/upload-artifact`; the code reaches the server through the script |
@@ -452,10 +452,10 @@ Directions 2 and 4 are covered, directions 1 and 3 partly.
 | 4.4 | PR rule: successful pipeline required | ❌ | No branch protection. `gh api repos/KalashnikovKV/<repo>/branches/main/protection` answers HTTP 403 "Upgrade to GitHub Pro or make this repository public" for all three repositories, so the feature is not available on this plan. The deploy script is the gate instead: it requires green CI |
 | 4.5 | PR rule: code review required | ❌ | Same reason. The project has one developer |
 | **Direction 5: Infrastructure as code** | | | |
-| 5.1 | Terraform or Pulumi | ❌ | The VM and its network rules were created with the Azure CLI; there is no Terraform or Pulumi |
-| 5.2 | Ansible | ❌ | Not used |
-| 5.3 | Automated environment creation | ⚠️ | The software environment is created by compose files and `server.sh` (it creates `.env` and the stack on an empty VM). The VM, resource group and firewall are not created by code in this repository |
-| 5.4 | Versioned environments | ⚠️ | Compose files, `Caddyfile` and monitoring configs are in git and each release has a `REVISION`; the Azure resources are not versioned |
+| 5.1 | Terraform or Pulumi | ✅ | Bicep, the Azure equivalent of Terraform: `deploy/azure/main.bicep` describes the VM, network, firewall, Key Vault, storage account and role assignments. Checked with `what-if`, deployed with `az deployment group create` (`server.sh plan` and `provision`), and linted and built in the CI job `Azure template`. Terraform and Pulumi themselves are not used |
+| 5.2 | Ansible | ❌ | Not used. The first-boot setup of the VM is `deploy/azure/cloud-init.yaml`, passed by the Bicep template |
+| 5.3 | Automated environment creation | ✅ | `server.sh provision` creates the resource group and everything in `main.bicep`; cloud-init installs Docker; `vault-init` fills the Key Vault; `deploy` builds the stack. Details in `docs/cloud.md` |
+| 5.4 | Versioned environments | ✅ | `main.bicep`, `cloud-init.yaml`, compose files, `Caddyfile` and monitoring configs are in git; each release has a `REVISION`. `plan` shows the difference between git and Azure before a change |
 
 ## Known Limitations
 
@@ -472,7 +472,7 @@ Directions 2 and 4 are covered, directions 1 and 3 partly.
 | No format check in the phone app | Style is not checked in `nvc-capture` | Prettier or an ESLint format rule in `nvc-capture` |
 | Artifact retention is not set for some artifacts (`api-reference`, `coverage`, `ios-js-bundle`, `ios-simulator-app`) | They live for the GitHub default | Add `retention-days` |
 | The phone app is not distributed by CI | The `Publish` job only checks the artifacts; installing on a device is manual (free signing profile valid 7 days) | Needs a paid Apple developer account for TestFlight and signing secrets in GitHub |
-| No Kubernetes, no IaC, no pipeline notifications | See the Maximum table | Terraform for the VM; a Discord or Slack webhook step on failure |
+| No Kubernetes, no Terraform/Pulumi/Ansible, no pipeline notifications | The environment is in Bicep only; CI does not deploy it or run `what-if` (no Azure login in GitHub) | A Discord or Slack webhook step on failure; `what-if` in CI with OIDC login if cloud credentials are ever allowed in GitHub |
 | The Azure VM is a single point of failure | When it is off or broken the product is down | Out of scope for a diploma project with a student credit |
 
 ## References
