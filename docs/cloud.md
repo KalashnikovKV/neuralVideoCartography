@@ -140,7 +140,7 @@ identity, and `az deployment group create` succeeded.
 | `nvc-mapsVNET` | Virtual network | `10.0.0.0/16`, subnet `nvc-mapsSubnet` `10.0.0.0/24` | Private network of the VM |
 | `nvc-mapsNSG` | Network security group | Rule `ssh-from-owner` (TCP 22 from the owner's current address /32, priority 100), rule `web` (TCP 80 and 443 from Internet, priority 110); all else denied by default | The firewall |
 | `nvc-mapsPublicIP` | Public IP address | Standard, static, DNS label `nvc-maps` | A fixed name, `https://nvc-maps.polandcentral.cloudapp.azure.com`, that survives stop and start |
-| `kv-nvcmaps-4ou66brv` | Key Vault | Azure RBAC, soft delete 7 days, standard SKU | Holds the 7 compose secrets |
+| `kv-nvcmaps-4ou66brv` | Key Vault | Azure RBAC, soft delete 7 days with purge protection, standard SKU | Holds the 7 compose secrets |
 | `stnvcmaps4ou66brv7u` | Storage account | StorageV2, `Standard_LRS`, Hot, TLS 1.2 minimum, no public blob access, account keys disabled (Entra ID only) | Database backups |
 | `db-backups` | Blob container | Private; lifecycle rule `delete-old-backups` deletes blobs older than 30 days | Backups with automatic clean-up |
 | Role assignments | Azure RBAC | VM identity: Key Vault Secrets User on the vault; VM identity: Storage Blob Data Contributor on the `db-backups` container only; owner: Key Vault Secrets Officer on the vault | Least privilege; each role on one resource |
@@ -260,7 +260,7 @@ Result of the restore check on 2026-11-20: the deploy of `18ebe0b` uploaded `db-
 | Managed identity instead of stored keys | `azure_rest.py` |
 | Least-privilege roles on single resources | `main.bicep` |
 | Storage: no public access, no account keys, TLS 1.2, HTTPS only | `main.bicep` |
-| Key Vault: Azure RBAC, soft delete 7 days | `main.bicep` |
+| Key Vault: Azure RBAC, soft delete 7 days, purge protection | `main.bicep` |
 | SSH: key only, from one address | `main.bicep`, `server.sh` |
 | Only 80 and 443 are public; admin consoles on localhost | NSG, `compose.yaml`, `compose.azure.yaml` |
 | HTTPS with an automatic certificate | `Caddyfile` |
@@ -331,7 +331,6 @@ Legend: ✅ fully implemented, ⚠️ partially, ❌ not implemented.
 | Restore check is a count of rows | It proves a backup can be read, not that the data is complete | Compare checksums or run the test suite against the restored copy |
 | CI does not run `what-if` or deploy the template | Only lint and build are checked in CI; a wrong parameter is found at `plan` time | OIDC login from GitHub, which would put cloud access in GitHub (a choice recorded in `docs/ci-cd.md`) |
 | Key Vault and storage accept connections from any address | Access still needs an Entra ID identity with a role; there is no private endpoint | Private endpoints or a service endpoint to the subnet (billed) |
-| No Key Vault purge protection is set in the template | A deleted vault can be purged within the 7 days of soft delete | `enablePurgeProtection: true` (cannot be undone) |
 | Region and size fixed by the student subscription | The VM cannot move to a cheaper or larger offer | Another subscription |
 | Credit ends on 2027-06-12 | The environment stops after that date unless moved | Another provider or subscription; `main.bicep` and compose files make the move short |
 
