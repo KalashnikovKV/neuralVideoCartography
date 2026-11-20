@@ -1,0 +1,20 @@
+#cloud-config
+# First boot of the NVC Maps server: Docker with Compose, 2 GB of swap, security updates.
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - unattended-upgrades
+runcmd:
+  - fallocate -l 2G /swapfile
+  - chmod 600 /swapfile
+  - mkswap /swapfile
+  - swapon /swapfile
+  - echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  - sysctl -w vm.swappiness=10
+  - echo 'vm.swappiness=10' > /etc/sysctl.d/90-swappiness.conf
+  - usermod -aG docker nvc
+  - systemctl enable --now docker
+  - mkdir -p /opt/nvc-maps
+  - chown nvc:nvc /opt/nvc-maps

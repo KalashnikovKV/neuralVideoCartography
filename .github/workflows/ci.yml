@@ -165,6 +165,20 @@ jobs:
       - name: Grafana dashboard is valid JSON
         run: python3 -m json.tool deploy/monitoring/grafana/dashboards/nvc-maps.json > /dev/null
 
+  azure:
+    name: Azure template
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint and build deploy/azure/main.bicep
+        # No Azure login: the template is compiled and linted, not deployed.
+        run: |
+          az bicep install --version v0.49.2
+          az bicep lint --file deploy/azure/main.bicep
+          az bicep build --file deploy/azure/main.bicep --stdout > /dev/null
+      - name: The server helper compiles
+        run: python3 -m py_compile deploy/azure/azure_rest.py
+
   image:
     name: Docker image
     needs: [test, api]

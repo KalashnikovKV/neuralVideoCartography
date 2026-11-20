@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # The NVC Maps server on Azure: switched on only when needed, so the student credit lasts.
 #
+#   deploy/azure/server.sh plan      what provision would change in Azure (what-if, changes nothing)
+#   deploy/azure/server.sh provision create or update the Azure resources from main.bicep
+#   deploy/azure/server.sh vault-init put the server's secrets into Key Vault (once per environment)
 #   deploy/azure/server.sh status    is it running, and the address
 #   deploy/azure/server.sh start     switch on (the site comes up by itself in a minute)
 #   deploy/azure/server.sh stop      switch off: compute is no longer billed
@@ -9,14 +12,17 @@
 #   deploy/azure/server.sh ssh       a shell on the server
 #   deploy/azure/server.sh tunnel    Grafana :3000, Prometheus :9090, Alertmanager :9093 and
 #                                    the RabbitMQ console :15672 on this computer's localhost
+#   deploy/azure/server.sh backup    dump the database to Blob Storage (deploy does it too)
+#   deploy/azure/server.sh restore-check  restore the newest backup into a scratch database
 #   deploy/azure/server.sh logs [service]
 #
 # Needs the Azure CLI signed in (az login), the GitHub CLI (gh) and the key
 # ~/.ssh/nvc_maps_azure. Only committed code is shipped (git archive of HEAD of this repository
 # and of ../nvc-walk), and only after CI passed for both commits: what runs on the server is
-# always a commit that built and passed its tests. The server's secrets live in
-# /opt/nvc-maps/.env, created on the first deploy; the Grafana password is
-# GRAFANA_ADMIN_PASSWORD of the local .env, the same as for the Grafana of the local stack.
+# always a commit that built and passed its tests. The Azure resources are described in
+# deploy/azure/main.bicep. The server's secrets live in Key Vault: at each deploy the VM reads
+# them with its managed identity and writes /opt/nvc-maps/.env for compose; the Grafana password
+# is GRAFANA_ADMIN_PASSWORD of the local .env, the same as for the Grafana of the local stack.
 set -euo pipefail
 
 RESOURCE_GROUP=rg-nvc-maps
@@ -28,6 +34,9 @@ REMOTE=/opt/nvc-maps
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 WEB_REPO=$(cd "$REPO/../nvc-walk" && pwd)
 COMPOSE="docker compose -f compose.yaml -f deploy/azure/compose.azure.yaml --env-file $REMOTE/.env"
+DEPLOYMENT=nvc-maps
+# The compose secrets generated for a new environment; GRAFANA_ADMIN_PASSWORD comes from .env.
+SECRETS="POSTGRES_PASSWORD NVC_ADMIN_PASSWORD NVC_APP_PASSWORD NVC_SUPPORT_PASSWORD RABBITMQ_PASSWORD REDIS_PASSWORD"
 
 # The Azure CLI prints Python syntax warnings of its own packages; they are not ours.
 export PYTHONWARNINGS=ignore
@@ -136,32 +145,127 @@ revisions() {
     and nvc-walk \$(cat nvc-walk/REVISION 2>/dev/null)"
 }
 
-# The server's .env, made once: passwords from the server's own random source, never shipped.
-ensure_secrets() {
-  on_server "test -f $REMOTE/.env || (umask 077 && {
-    for key in POSTGRES_PASSWORD NVC_ADMIN_PASSWORD NVC_APP_PASSWORD NVC_SUPPORT_PASSWORD \
-      RABBITMQ_PASSWORD REDIS_PASSWORD; do
-      echo \"\$key=\$(openssl rand -hex 24)\"
-    done
-    echo NVC_DOMAIN=$HOST
-    echo NVC_PUBLIC_URL=https://$HOST
-    echo TELEGRAM_BOT_TOKEN=
-    echo TELEGRAM_CHAT_ID=
-  } > $REMOTE/.env && echo 'secrets created in $REMOTE/.env')"
+# --- Azure resources (deploy/azure/main.bicep) ---------------------------------------------
+
+bicep_parameters() {
+  local disk
+  # An existing VM keeps the name Azure gave its disk; a new one gets <name>-osdisk.
+  disk=$(az_ vm show -g "$RESOURCE_GROUP" -n "$VM" --query storageProfile.osDisk.name -o tsv \
+    2>/dev/null || echo "$VM-osdisk")
+  echo "sshPublicKey=$(cat "$SSH_KEY.pub")"
+  echo "sshSourceAddress=$(curl -fsS https://api.ipify.org)"
+  echo "ownerObjectId=$(az_ ad signed-in-user show --query id -o tsv)"
+  echo "osDiskName=$disk"
 }
 
-# GRAFANA_ADMIN_PASSWORD of the local .env goes into the server's .env through stdin, so it
-# never appears on a command line.
+plan() {
+  local parameters=()
+  while IFS= read -r line; do parameters+=("$line"); done < <(bicep_parameters)
+  az_ deployment group what-if -g "$RESOURCE_GROUP" -n "$DEPLOYMENT" \
+    -f "$REPO/deploy/azure/main.bicep" -p "${parameters[@]}"
+}
+
+provision() {
+  local parameters=()
+  az_ group create -n "$RESOURCE_GROUP" -l polandcentral --tags project=nvc-maps -o none
+  while IFS= read -r line; do parameters+=("$line"); done < <(bicep_parameters)
+  az_ deployment group create -g "$RESOURCE_GROUP" -n "$DEPLOYMENT" \
+    -f "$REPO/deploy/azure/main.bicep" -p "${parameters[@]}" \
+    --query properties.outputs -o jsonc
+}
+
+# Names of the vault and the storage account, as the deployment made them.
+output() {
+  az_ deployment group show -g "$RESOURCE_GROUP" -n "$DEPLOYMENT" \
+    --query "properties.outputs.$1.value" -o tsv
+}
+
+# --- Secrets: Key Vault is the only place they are kept ------------------------------------
+
+secret_name() { echo "$1" | tr 'A-Z_' 'a-z-'; }
+
+# Store one value from a file (never from a command line) and remove the file.
+store_secret() {
+  local vault=$1 name=$2 file=$3
+  az_ keyvault secret set --vault-name "$vault" -n "$name" --file "$file" -o none
+  rm -f "$file"
+}
+
+# Each secret that the vault lacks: taken from the server's old .env if there is one (moving
+# an existing server), else a new random one. Values pass through files of mode 600 only.
+vault_init() {
+  local vault key name file
+  vault=$(output vaultName)
+  start
+  for key in $SECRETS; do
+    name=$(secret_name "$key")
+    if az_ keyvault secret show --vault-name "$vault" -n "$name" --query id -o tsv >/dev/null 2>&1; then
+      echo "$name: already in $vault"
+      continue
+    fi
+    file=$(mktemp)
+    on_server "test -f $REMOTE/.env && grep -E '^$key=' $REMOTE/.env | cut -d= -f2- | tr -d '\n' || true" > "$file"
+    if [ -s "$file" ]; then
+      store_secret "$vault" "$name" "$file" && echo "$name: moved from the server's .env"
+    else
+      openssl rand -hex 24 | tr -d '\n' > "$file"
+      store_secret "$vault" "$name" "$file" && echo "$name: new"
+    fi
+  done
+}
+
+# GRAFANA_ADMIN_PASSWORD of the local .env goes to the vault when it differs from what is there.
 sync_grafana_password() {
-  local password
+  local vault password current file
+  vault=$(output vaultName)
   password=$(grep -E '^GRAFANA_ADMIN_PASSWORD=' "$REPO/.env" | cut -d= -f2- || true)
   if [ -z "$password" ]; then
-    echo "GRAFANA_ADMIN_PASSWORD is not set in $REPO/.env: the server keeps its Grafana password"
+    echo "GRAFANA_ADMIN_PASSWORD is not set in $REPO/.env: the vault keeps its Grafana password"
     return 0
   fi
-  printf '%s\n' "$password" | on_server "umask 077 && read -r value \
-    && { grep -v '^GRAFANA_ADMIN_PASSWORD=' $REMOTE/.env; echo \"GRAFANA_ADMIN_PASSWORD=\$value\"; } \
-      > $REMOTE/.env.new && mv $REMOTE/.env.new $REMOTE/.env"
+  current=$(az_ keyvault secret show --vault-name "$vault" -n grafana-admin-password \
+    --query value -o tsv 2>/dev/null || true)
+  if [ "$current" != "$password" ]; then
+    file=$(mktemp)
+    printf '%s' "$password" > "$file"
+    store_secret "$vault" grafana-admin-password "$file" && echo "grafana-admin-password: updated"
+  fi
+}
+
+# The VM writes the compose .env from the vault with its own identity.
+env_from_vault() {
+  on_server "python3 $REMOTE/neuralVideoCartography/deploy/azure/azure_rest.py env $(output vaultName) \
+    $REMOTE/.env NVC_DOMAIN=$HOST NVC_PUBLIC_URL=https://$HOST TELEGRAM_BOT_TOKEN= TELEGRAM_CHAT_ID="
+}
+
+# --- Backups: pg_dump of the running database to the db-backups container -----------------
+
+backup() {
+  local account
+  account=$(output storageName)
+  on_server "cd $REMOTE/neuralVideoCartography && if [ -z \"\$($COMPOSE ps --status running -q db </dev/null)\" ]; then
+      echo 'no database running: nothing to back up'
+    else
+      file=\$(mktemp) && $COMPOSE exec -T db pg_dump -U postgres -Fc nvc </dev/null > \$file \
+        && python3 deploy/azure/azure_rest.py put $account db-backups \
+          nvc-\$(date -u +%Y%m%dT%H%M%SZ)-\$(cat REVISION 2>/dev/null || echo unknown).dump \$file
+      status=\$?; rm -f \$file; exit \$status
+    fi"
+}
+
+# The newest backup restored into a scratch database: the backups can really be read back.
+restore_check() {
+  local account
+  account=$(output storageName)
+  start
+  on_server "cd $REMOTE/neuralVideoCartography && file=\$(mktemp) \
+    && python3 deploy/azure/azure_rest.py get-latest $account db-backups nvc- \$file \
+    && $COMPOSE exec -T db sh -c 'dropdb -U postgres --if-exists nvc_restore_check && createdb -U postgres nvc_restore_check' </dev/null \
+    && $COMPOSE exec -T db pg_restore -U postgres --no-owner -d nvc_restore_check < \$file \
+    && $COMPOSE exec -T db psql -U postgres -d nvc_restore_check -At \
+      -c \"select 'restored: ' || (select count(*) from jobs) || ' jobs, ' || (select count(*) from owners) || ' owners'\" </dev/null
+    status=\$?
+    $COMPOSE exec -T db dropdb -U postgres --if-exists nvc_restore_check </dev/null; rm -f \$file; exit \$status"
 }
 
 deploy() {
@@ -174,8 +278,10 @@ deploy() {
   echo "shipping neuralVideoCartography ${service} and nvc-walk ${web}…"
   ship "$REPO" neuralVideoCartography
   ship "$WEB_REPO" nvc-walk
-  ensure_secrets
   sync_grafana_password
+  env_from_vault
+  # The database as it was before this release's migrations run.
+  backup
   rebuild
   echo "deployed neuralVideoCartography ${service} and nvc-walk ${web}: https://${HOST}"
 }
@@ -204,6 +310,11 @@ tunnel() {
 
 case "${1:-status}" in
   status) status ;;
+  plan) plan ;;
+  provision) provision ;;
+  vault-init) vault_init ;;
+  backup) start && backup ;;
+  restore-check) restore_check ;;
   start) start ;;
   stop) stop ;;
   deploy) deploy ;;
@@ -212,7 +323,7 @@ case "${1:-status}" in
   tunnel) tunnel ;;
   logs) on_server "cd $REMOTE/neuralVideoCartography && $COMPOSE logs --tail 100 ${2:-}" ;;
   *)
-    sed -n '2,17p' "$0"
+    sed -n '2,25p' "$0"
     exit 1
     ;;
 esac
