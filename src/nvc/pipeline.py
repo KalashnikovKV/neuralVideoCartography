@@ -59,6 +59,12 @@ def build_map(
         depth_index_path=depth_index_path,
     )
     simplified = simplify_mesh(reconstructed.mesh, pipeline_input.config)
+    if pipeline_input.config.zone_center_m is None and reconstructed.zone_center_m is not None:
+        # The manifest records the zone fusion estimated, as it records a configured one.
+        recorded = pipeline_input.config.model_copy(
+            update={"zone_center_m": list(reconstructed.zone_center_m)}
+        )
+        pipeline_input = pipeline_input.model_copy(update={"config": recorded})
 
     return export_artifact(
         output_dir=Path(output_dir),

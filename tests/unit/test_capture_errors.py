@@ -82,7 +82,7 @@ def test_an_unreadable_depth_frame_is_a_depth_error(monkeypatch: pytest.MonkeyPa
     def broken_depth(*_: object, **__: object) -> None:
         raise DepthBundleError("000001.depth: expected 49152 depth samples, got 12")
 
-    monkeypatch.setattr(pipeline, "_geometry_deps_available", lambda: True)
+    monkeypatch.setattr(pipeline, "modules_available", lambda *_: True)
     monkeypatch.setattr(pipeline, "_reconstruct_from_frames", broken_depth)
     frame = VideoFrame(index=0, timestamp_sec=0.0, bgr=np.zeros((4, 4, 3), dtype=np.uint8))
     frames = FrameBatch(

@@ -57,19 +57,16 @@ def extract_keyframes(video_path, config: PipelineConfig) -> FrameBatch | None:
     frames: list[VideoFrame] = []
     frame_index = 0
 
+    # read() is grab() + retrieve(): only the keyframes are converted to images.
     while capture.isOpened() and len(frames) < max_frames:
-        success, bgr = capture.read()
-        if not success:
+        if not capture.grab():
             break
 
         if frame_index % interval_frames == 0:
-            frames.append(
-                VideoFrame(
-                    index=frame_index,
-                    timestamp_sec=frame_index / fps,
-                    bgr=bgr.copy(),
-                )
-            )
+            success, bgr = capture.retrieve()
+            if not success:
+                break
+            frames.append(VideoFrame(index=frame_index, timestamp_sec=frame_index / fps, bgr=bgr))
         frame_index += 1
 
     capture.release()

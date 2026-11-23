@@ -211,11 +211,11 @@ Test cases (saved bundles for review without a LiDAR phone): **S1/S2** success, 
 ```text
 src/nvc/
 ├── constants.py   # zone size, capture mode, autotune defaults
-├── platform/      # Open3D capability guards
+├── platform/      # optional-import and Open3D capability guards
 ├── ingest/        # video, frames, metadata, poses
-├── reconstruct/   # depth, fusion, zone crop, meshing
+├── reconstruct/   # depth, fusion (metric, monocular), TSDF, zone crop, meshing, hole capping
 ├── simplify/      # visual + collision budgets
-├── export/        # five-file package writers
+├── export/        # five-file package writers, capture photo
 ├── schemas/
 ├── types/
 ├── pipeline.py

@@ -128,9 +128,9 @@ def run_child(
 
 @pytest.fixture()
 def no_photo(monkeypatch: pytest.MonkeyPatch) -> None:
-    import nvc.service.capture_frame
+    import nvc.export.capture_frame
 
-    monkeypatch.setattr(nvc.service.capture_frame, "write_capture_frame", lambda *_: True)
+    monkeypatch.setattr(nvc.export.capture_frame, "write_capture_frame", lambda *_: True)
 
 
 def test_the_build_process_reports_the_reason_code(
@@ -158,12 +158,12 @@ def test_the_build_process_reports_the_reason_code(
 def test_a_photo_that_fails_does_not_fail_the_map(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    import nvc.service.capture_frame
+    import nvc.export.capture_frame
 
     def broken_photo(*_: object) -> bool:
         raise RuntimeError("cannot decode the middle frame")
 
-    monkeypatch.setattr(nvc.service.capture_frame, "write_capture_frame", broken_photo)
+    monkeypatch.setattr(nvc.export.capture_frame, "write_capture_frame", broken_photo)
     assert run_child(tmp_path, monkeypatch, lambda *_, **__: None) == {"error": None}
     assert "capture photo skipped: RuntimeError: cannot decode" in capsys.readouterr().err
 

@@ -50,7 +50,7 @@ def _write_photo(video: Path, poses: Path, metadata: Path, out: Path) -> None:
     """The photo and its camera come from the same uploaded video: decoding it here keeps it
     under the time and memory limits of the build. A photo that fails is left out and logged;
     the map stands without it."""
-    from nvc.service.capture_frame import write_capture_frame
+    from nvc.export.capture_frame import write_capture_frame
 
     try:
         write_capture_frame(video, poses, metadata, out)

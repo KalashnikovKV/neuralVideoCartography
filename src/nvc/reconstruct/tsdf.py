@@ -16,11 +16,11 @@ import trimesh
 from skimage.measure import marching_cubes
 
 from nvc.constants import DEFAULT_ZONE_SIZE_M
+from nvc.reconstruct.fusion import MetricDepthFrames, forward_z_sign, prepare_metric_frame
 from nvc.reconstruct.visuals import set_vertex_colors
 
 if TYPE_CHECKING:
     from nvc.ingest.frames import FrameBatch
-    from nvc.reconstruct.fusion import MetricDepthFrames
     from nvc.types.config import PipelineConfig
 
 
@@ -31,29 +31,22 @@ def fuse_metric_depth_tsdf(
     config: PipelineConfig,
     *,
     pose_source: str,
+    zone_center: np.ndarray | None,
 ) -> trimesh.Trimesh:
-    """Fuse device depth into one surface and crop it to the map zone."""
-    import cv2
-
-    from nvc.reconstruct.fusion import (
-        _inpaint_depth_holes,
-        _resolve_zone_center,
-        _z_forward_sign,
-    )
+    """Fuse device depth into one surface and crop it to the map zone around ``zone_center``."""
     from nvc.reconstruct.meshing import clip_mesh_below_floor
     from nvc.reconstruct.zone_crop import ZoneCropError, clip_mesh_to_zone
 
-    center = _resolve_zone_center(metric, poses, config, pose_source=pose_source)
-    if center is None:
+    if zone_center is None:
         raise ZoneCropError("Map zone center is missing; cannot fuse the 80 cm square.")
 
     voxel = float(config.voxel_size)
     trunc = voxel * 4.0
-    origin, shape = _volume_grid(center, voxel, trunc)
+    origin, shape = _volume_grid(zone_center, voxel, trunc)
     tsdf = np.ones(shape, dtype=np.float32)
     weight = np.zeros(shape, dtype=np.float32)
     color = np.zeros((*shape, 3), dtype=np.float32)
-    z_sign = _z_forward_sign(pose_source)
+    z_sign = forward_z_sign(pose_source)
     grid = _voxel_centers(origin, shape, voxel)
     min_weight = float(max(config.metric_min_consistent_views, 1))
 
@@ -63,25 +56,7 @@ def fuse_metric_depth_tsdf(
         metric.confidences,
         poses,
     ):
-        depth_map = depth.astype(np.float32, copy=True)
-        if config.depth_inpaint_holes:
-            depth_map = _inpaint_depth_holes(
-                depth_map,
-                confidence,
-                min_confidence=config.depth_confidence_min,
-            )
-        elif confidence is not None and config.depth_confidence_min > 0:
-            depth_map = depth_map.copy()
-            depth_map[confidence < config.depth_confidence_min] = 0.0
-        depth_map[~np.isfinite(depth_map)] = 0.0
-
-        rgb = cv2.cvtColor(frame.bgr, cv2.COLOR_BGR2RGB)
-        if rgb.shape[:2] != depth_map.shape:
-            rgb = cv2.resize(
-                rgb,
-                (depth_map.shape[1], depth_map.shape[0]),
-                interpolation=cv2.INTER_AREA,
-            )
+        depth_map, rgb = prepare_metric_frame(frame, depth, confidence, config)
         _integrate_frame(
             tsdf,
             weight,
@@ -100,7 +75,7 @@ def fuse_metric_depth_tsdf(
         )
 
     mesh = _extract_surface(tsdf, weight, color, origin, voxel, min_weight)
-    mesh = clip_mesh_to_zone(mesh, center, DEFAULT_ZONE_SIZE_M)
+    mesh = clip_mesh_to_zone(mesh, zone_center, DEFAULT_ZONE_SIZE_M)
     mesh = clip_mesh_below_floor(mesh, config)
     if len(mesh.faces) == 0:
         raise ZoneCropError("TSDF fusion produced an empty map.")

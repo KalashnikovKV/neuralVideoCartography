@@ -6,14 +6,10 @@ from skimage.measure import marching_cubes
 
 from nvc.ingest.frames import FrameBatch
 from nvc.reconstruct.depth import depth_to_metric
-from nvc.reconstruct.fusion import (
-    MetricDepthFrames,
-    _camera_intrinsics,
-    _opencv_c2w_from_arkit,
-    _z_forward_sign,
-    fuse_frames_to_pointcloud,
-)
+from nvc.reconstruct.fusion import forward_z_sign, opencv_c2w_from_arkit
+from nvc.reconstruct.gap_bridge import voxels_on_segment
 from nvc.reconstruct.meshing import _nearest_vertex_colors, cleanup_mesh
+from nvc.reconstruct.monocular import camera_intrinsics, fuse_frames_to_pointcloud
 from nvc.reconstruct.visuals import set_vertex_colors
 from nvc.types.config import PipelineConfig
 
@@ -65,8 +61,8 @@ def carved_volume_mesh(
     color_counts = np.zeros(grid_shape, dtype=np.int32)
 
     frame_height, frame_width = batch.frames[0].bgr.shape[:2]
-    intrinsic = _camera_intrinsics(frame_width, frame_height, config.horizontal_fov_deg)
-    z_forward_sign = _z_forward_sign(pose_source)
+    intrinsic = camera_intrinsics(frame_width, frame_height, config.horizontal_fov_deg)
+    z_forward_sign = forward_z_sign(pose_source)
     ray_stride = max(config.pointcloud_stride, 4)
 
     for frame, depth_norm, pose in zip(batch.frames, depths, poses):
@@ -102,7 +98,7 @@ def carved_volume_mesh(
                 if end_vox is None:
                     continue
 
-                for vox in _voxels_on_segment(cam_vox, end_vox)[:-1]:
+                for vox in voxels_on_segment(cam_vox, end_vox)[:-1]:
                     if vox is not None:
                         empty[vox] += 1
 
@@ -131,7 +127,7 @@ def carved_volume_mesh(
 
     mesh = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
     set_vertex_colors(mesh, _nearest_vertex_colors(points, colors, mesh.vertices))
-    return cleanup_mesh(mesh, smooth=False)
+    return cleanup_mesh(mesh)
 
 
 def filter_points_by_depth_consistency(
@@ -151,7 +147,7 @@ def filter_points_by_depth_consistency(
         return points, colors
 
     frame_height, frame_width = batch.frames[0].bgr.shape[:2]
-    intrinsic = _camera_intrinsics(frame_width, frame_height, config.horizontal_fov_deg)
+    intrinsic = camera_intrinsics(frame_width, frame_height, config.horizontal_fov_deg)
     fx, fy = intrinsic[0, 0], intrinsic[1, 1]
     cx, cy = intrinsic[0, 2], intrinsic[1, 2]
     use_opencv = pose_source in {"arkit", "arcore"}
@@ -165,7 +161,7 @@ def filter_points_by_depth_consistency(
             near=config.depth_near_m,
             far=config.depth_far_m,
         )
-        c2w = _opencv_c2w_from_arkit(pose) if use_opencv else pose
+        c2w = opencv_c2w_from_arkit(pose) if use_opencv else pose
         w2c = np.linalg.inv(c2w)
         height, width = metric_depth.shape
 
@@ -200,95 +196,6 @@ def filter_points_by_depth_consistency(
     return points[keep], colors[keep]
 
 
-def filter_metric_points_by_depth_consistency(
-    points: np.ndarray,
-    colors: np.ndarray,
-    metric: MetricDepthFrames,
-    poses: list[np.ndarray],
-    config: PipelineConfig,
-    *,
-    pose_source: str,
-    tolerance_m: float | None = None,
-    min_consistent_views: int | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Drop metric-depth points that float in air or lack multi-view agreement."""
-    if len(points) == 0:
-        return points, colors
-
-    tolerance = config.metric_consistency_tolerance_m if tolerance_m is None else tolerance_m
-    min_views = (
-        config.metric_min_consistent_views if min_consistent_views is None else min_consistent_views
-    )
-
-    intrinsic = metric.intrinsic
-    fx, fy = intrinsic[0, 0], intrinsic[1, 1]
-    cx, cy = intrinsic[0, 2], intrinsic[1, 2]
-    z_sign = _z_forward_sign(pose_source)
-
-    consistent = np.zeros(len(points), dtype=np.int32)
-    rejected = np.zeros(len(points), dtype=bool)
-
-    for depth_map, pose in zip(metric.depths, poses):
-        height, width = depth_map.shape
-        rotation = pose[:3, :3]
-        translation = pose[:3, 3]
-        with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-            cam = (points - translation) @ rotation
-            depth_at_point = cam[:, 2] / z_sign
-            valid = depth_at_point > config.depth_near_m
-            if not valid.any():
-                continue
-
-            inv_depth = np.zeros(len(points), dtype=np.float64)
-            inv_depth[valid] = z_sign / cam[valid, 2]
-            u = fx * cam[:, 0] * inv_depth + cx
-            v = fy * (-cam[:, 1]) * inv_depth + cy
-        ui = np.rint(u).astype(np.int32)
-        vi = np.rint(v).astype(np.int32)
-
-        in_bounds = valid & (ui >= 0) & (vi >= 0) & (ui < width) & (vi < height)
-        if not in_bounds.any():
-            continue
-
-        observed = depth_map[vi[in_bounds], ui[in_bounds]]
-        point_depth = depth_at_point[in_bounds]
-        obs_valid = (
-            np.isfinite(observed)
-            & (observed > config.depth_near_m)
-            & (observed < config.depth_far_m)
-        )
-        if not obs_valid.any():
-            continue
-
-        idx = np.flatnonzero(in_bounds)
-        idx = idx[obs_valid]
-        obs = observed[obs_valid]
-        pts = point_depth[obs_valid]
-
-        floating = pts + tolerance < obs
-        rejected[idx[floating]] = True
-
-        matched = np.abs(pts - obs) <= tolerance
-        matched_idx = idx[matched]
-        consistent[matched_idx] += 1
-
-    keep = (~rejected) & (consistent >= min_views)
-    kept = int(keep.sum())
-    if kept < 100:
-        keep = ~rejected
-        kept = int(keep.sum())
-
-    if kept == 0:
-        return points, colors
-
-    print(
-        f"  metric depth consistency: {len(points)} -> {kept} points "
-        f"(>= {min_views} views, tol {tolerance:.2f} m)",
-        flush=True,
-    )
-    return points[keep], colors[keep]
-
-
 def _world_to_voxel(
     point: np.ndarray,
     origin: np.ndarray,
@@ -304,25 +211,3 @@ def _world_to_voxel(
     ):
         return None
     return int(idx[0]), int(idx[1]), int(idx[2])
-
-
-def _voxels_on_segment(
-    start: tuple[int, int, int] | None,
-    end: tuple[int, int, int] | None,
-) -> list[tuple[int, int, int] | None]:
-    if start is None or end is None:
-        return []
-    x0, y0, z0 = start
-    x1, y1, z1 = end
-    dx = abs(x1 - x0)
-    dy = abs(y1 - y0)
-    dz = abs(z1 - z0)
-    steps = max(dx, dy, dz, 1)
-    voxels: list[tuple[int, int, int] | None] = []
-    for step in range(steps + 1):
-        t = step / steps
-        xi = int(round(x0 + (x1 - x0) * t))
-        yi = int(round(y0 + (y1 - y0) * t))
-        zi = int(round(z0 + (z1 - z0) * t))
-        voxels.append((xi, yi, zi))
-    return voxels

@@ -78,6 +78,8 @@ OUTPUT_TAIL_LINES = 20
 REQUEUE_EVERY_SEC = 60
 RECONNECT_SEC = 5
 PURGE_EVERY_SEC = 24 * 3600
+# An upload takes minutes: a file in the store's incoming folder a day old has no writer left.
+INCOMING_MAX_AGE_SEC = 24 * 3600
 # A job still marked running is taken again only after this long (Settings.stale_job_sec).
 STALE_SEC = Settings.stale_job_sec
 
@@ -480,9 +482,11 @@ def _purge(engine: Engine, store: LocalStore, retention_days: int, lists: JobLis
     try:
         deleted = purge_expired(engine, store, retention_days)
         forgotten = forget_expired_access(engine)
+        stray = store.sweep_incoming(INCOMING_MAX_AGE_SEC)
     except Exception:  # noqa: BLE001 - the purge must not stop the builds
         log.exception("retention purge failed")
         return
+    RETENTION_DELETED.labels("incoming").inc(stray)
     RETENTION_DELETED.labels("sessions").inc(forgotten.sessions)
     RETENTION_DELETED.labels("links").inc(forgotten.links)
     RETENTION_DELETED.labels("captures").inc(deleted.captures)
@@ -490,9 +494,10 @@ def _purge(engine: Engine, store: LocalStore, retention_days: int, lists: JobLis
     if deleted.captures:
         lists.changed_everywhere()
     log.info(
-        "retention purge: %d captures, %d files, %d sessions, %d links",
+        "retention purge: %d captures, %d files, %d sessions, %d links, %d stray uploads",
         deleted.captures,
         deleted.files,
         forgotten.sessions,
         forgotten.links,
+        stray,
     )

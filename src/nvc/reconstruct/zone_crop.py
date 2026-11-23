@@ -12,7 +12,7 @@ import numpy as np
 import trimesh
 
 from nvc.errors import NO_ZONE, CaptureError
-from nvc.reconstruct.visuals import set_vertex_colors
+from nvc.reconstruct.visuals import set_vertex_colors, vertex_colors
 
 
 def estimate_zone_center(
@@ -98,10 +98,10 @@ def _face_corners(mesh: trimesh.Trimesh) -> np.ndarray:
     """Corners of every face as (faces, 3, 3) positions, or (faces, 3, 7) with vertex colours."""
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces)
-    colors = _vertex_colors(mesh)
+    colors = vertex_colors(mesh, stored_only=True)
     if colors is None:
         return vertices[faces]
-    return np.concatenate([vertices[faces], colors[faces]], axis=2)
+    return np.concatenate([vertices[faces], colors.astype(np.float64)[faces]], axis=2)
 
 
 def _clip_faces(corners: np.ndarray, planes: tuple[Plane, ...]) -> np.ndarray:
@@ -142,16 +142,6 @@ def _clip_to_planes(polygon: np.ndarray, planes: tuple[Plane, ...]) -> np.ndarra
         if len(polygon) < 3:
             return None
     return polygon
-
-
-def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
-    visual = getattr(mesh, "visual", None)
-    if visual is None or getattr(visual, "kind", None) != "vertex":
-        return None
-    colors = np.asarray(visual.vertex_colors)
-    if len(colors) != len(mesh.vertices):
-        return None
-    return colors.astype(np.float64)
 
 
 def _clip_polygon(
@@ -211,54 +201,3 @@ def horizontal_span_m(mesh: trimesh.Trimesh) -> float:
         return 0.0
     extents = mesh.extents
     return float(max(extents[0], extents[2]))
-
-
-def crop_to_zone(
-    points: np.ndarray,
-    colors: np.ndarray,
-    center: np.ndarray,
-    size_m: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Keep the square column of the given size centred on the zone."""
-    half = size_m / 2.0
-    inside = np.abs(points[:, 0] - center[0]) <= half
-    inside &= np.abs(points[:, 2] - center[2]) <= half
-
-    if not inside.any():
-        return points[:0], colors[:0]
-    return points[inside], colors[inside]
-
-
-def estimate_support_height(
-    points: np.ndarray,
-    *,
-    bin_size_m: float = 0.02,
-) -> float | None:
-    """Height of the surface the subject rests on.
-
-    ARKit reports the room floor, but a subject often sits on a table or sofa.
-    Inside a zone crop the support is simply the most populated height band.
-    """
-    if len(points) < 100:
-        return None
-
-    heights = points[:, 1]
-    span = float(heights.max() - heights.min())
-    if span < bin_size_m:
-        return float(heights.min())
-
-    bin_count = max(int(span / bin_size_m), 2)
-    counts, edges = np.histogram(heights, bins=bin_count)
-    return float(edges[int(np.argmax(counts))])
-
-
-def clip_below_height(
-    points: np.ndarray,
-    colors: np.ndarray,
-    height: float,
-    margin_m: float,
-) -> tuple[np.ndarray, np.ndarray]:
-    keep = points[:, 1] >= height - margin_m
-    if not keep.any():
-        return points[:0], colors[:0]
-    return points[keep], colors[keep]

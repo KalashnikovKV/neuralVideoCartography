@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from nvc.constants import DEFAULT_ZONE_SIZE_M
 from nvc.ingest.metadata import (
     CaptureMetadata,
     is_small_zone_capture,
@@ -90,12 +89,10 @@ def test_tune_config_map_zone_lidar_without_anchor_uses_default_zone(
         poses_path=zone_poses_path,
     )
 
-    assert config.zone_size_m == pytest.approx(DEFAULT_ZONE_SIZE_M)
     assert config.depth_far_m == pytest.approx(3.0)
     assert config.max_keyframes == 48
     assert config.voxel_size == pytest.approx(0.015)
     assert config.small_zone_capture is True
-    assert any(f"zone crop {DEFAULT_ZONE_SIZE_M:.1f}m" in note for note in notes)
 
 
 def test_tune_config_zone_anchor_size_is_source_of_truth(
@@ -110,9 +107,7 @@ def test_tune_config_zone_anchor_size_is_source_of_truth(
         poses_path=zone_poses_path,
     )
 
-    assert config.zone_size_m == pytest.approx(0.8)
     assert config.zone_center_m == pytest.approx([0.43, -0.71, -0.58])
-    assert any("zone crop 0.8m" in note for note in notes)
 
 
 def test_tune_config_map_zone_mode_is_small_zone_even_with_room_poses(
@@ -130,12 +125,6 @@ def test_tune_config_map_zone_mode_is_small_zone_even_with_room_poses(
     assert config.small_zone_capture is True
     assert config.depth_near_m == pytest.approx(0.15)
     assert any("small-zone" in note for note in notes)
-
-
-def test_tune_config_no_metadata_no_poses_uses_80cm_zone() -> None:
-    config, notes = tune_config_for_capture(PipelineConfig())
-    assert config.zone_size_m == pytest.approx(DEFAULT_ZONE_SIZE_M)
-    assert any(f"zone crop {DEFAULT_ZONE_SIZE_M:.1f}m" in note for note in notes)
 
 
 def test_zone_anchor_default_size_m_is_0_8() -> None:

@@ -4,12 +4,14 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from nvc.constants import COLLISION_TRIANGLE_RATIO, VISUAL_TRIANGLE_BUDGET
+
 
 class PipelineConfig(BaseModel):
     """Pipeline parameters for video → map transformation."""
 
-    max_triangles: int = Field(default=50_000, ge=1000)
-    collision_triangle_ratio: float = Field(default=0.25, gt=0.0, le=1.0)
+    max_triangles: int = Field(default=VISUAL_TRIANGLE_BUDGET, ge=1000)
+    collision_triangle_ratio: float = Field(default=COLLISION_TRIANGLE_RATIO, gt=0.0, le=1.0)
     min_coverage: float = Field(default=0.5, ge=0.0, le=1.0)
     keyframe_interval_sec: float = Field(default=0.5, gt=0.0)
     max_keyframes: int = Field(default=12, ge=4, le=128)
@@ -35,9 +37,7 @@ class PipelineConfig(BaseModel):
     max_depth_timestamp_gap_sec: float = Field(default=0.2, gt=0.0, le=2.0)
     floor_y_m: float | None = Field(default=None)
     floor_clip_margin_m: float = Field(default=0.03, ge=0.0, le=0.5)
-    zone_size_m: float | None = Field(default=None, gt=0.1, le=10.0)
     zone_center_m: list[float] | None = Field(default=None, min_length=3, max_length=3)
-    support_clip_margin_m: float = Field(default=0.02, ge=0.0, le=0.5)
 
     bridge_mesh_gaps: bool = Field(default=True)
     max_bridge_gap_m: float = Field(default=0.15, gt=0.0, le=0.5)
@@ -45,7 +45,6 @@ class PipelineConfig(BaseModel):
     voxel_closing_iterations: int = Field(default=1, ge=0, le=6)
     depth_inpaint_holes: bool = Field(default=True)
     min_component_face_ratio: float = Field(default=0.05, ge=0.01, le=0.5)
-    metric_depth_consistency: bool = Field(default=True)
     metric_consistency_tolerance_m: float = Field(default=0.04, gt=0.0, le=0.2)
     metric_min_consistent_views: int = Field(default=2, ge=1, le=8)
     safety_square: bool = Field(

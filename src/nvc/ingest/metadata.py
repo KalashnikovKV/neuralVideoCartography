@@ -99,11 +99,6 @@ class CaptureMetadata(BaseModel):
     model_config = {"extra": "ignore"}
 
 
-def metadata_schema_path() -> Path:
-    """Bundled JSON Schema for capture metadata."""
-    return Path(__file__).resolve().parent.parent / "schemas" / "metadata.schema.json"
-
-
 def load_capture_metadata(path: Path | str | None) -> CaptureMetadata | None:
     if path is None:
         return None
@@ -173,31 +168,6 @@ def is_small_zone_capture(
     return pose_span_m is not None and pose_span_m <= SMALL_ZONE_POSE_SPAN_M
 
 
-def resolve_zone_size_m(
-    metadata: CaptureMetadata | None,
-    *,
-    pose_span_m: float | None = None,
-) -> float:
-    """The map square is always 80×80 cm."""
-    del metadata, pose_span_m
-    return DEFAULT_ZONE_SIZE_M
-
-
-def _apply_zone_size(
-    updates: dict[str, Any],
-    config: PipelineConfig,
-    metadata: CaptureMetadata | None,
-    pose_span_m: float | None,
-    notes: list[str],
-) -> None:
-    if config.zone_size_m is not None or "zone_size_m" in updates:
-        return
-
-    zone_size_m = resolve_zone_size_m(metadata, pose_span_m=pose_span_m)
-    updates["zone_size_m"] = zone_size_m
-    notes.append(f"zone crop {zone_size_m:.1f}m")
-
-
 def tune_config_for_capture(
     config: PipelineConfig,
     *,
@@ -239,9 +209,6 @@ def tune_config_for_capture(
                 "zone anchor "
                 f"({anchor.center[0]:.2f}, {anchor.center[1]:.2f}, {anchor.center[2]:.2f})"
             )
-        if config.zone_size_m is None and "zone_size_m" not in updates:
-            updates["zone_size_m"] = DEFAULT_ZONE_SIZE_M
-            notes.append(f"zone crop {DEFAULT_ZONE_SIZE_M:.1f}m")
 
     has_metric_depth = (
         metadata is not None and metadata.depth is not None and metadata.depth.available
@@ -267,7 +234,6 @@ def tune_config_for_capture(
             updates["voxel_closing_iterations"] = METRIC_DEPTH_VOXEL_CLOSING
 
     pose_span_m = estimate_pose_horizontal_span_m(poses_path)
-    _apply_zone_size(updates, config, metadata, pose_span_m, notes)
     if not is_small_zone_capture(metadata, pose_span_m):
         if updates:
             return config.model_copy(update=updates), notes

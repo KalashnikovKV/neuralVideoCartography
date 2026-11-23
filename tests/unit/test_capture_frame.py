@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from nvc.service.capture_frame import camera_in_map, upright_turn, write_capture_frame
+from nvc.export.capture_frame import camera_in_map, upright_turn, write_capture_frame
 
 
 def _pose(rotation: np.ndarray, position: list[float]) -> np.ndarray:

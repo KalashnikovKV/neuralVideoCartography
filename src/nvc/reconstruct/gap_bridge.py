@@ -8,6 +8,7 @@ metric gap band.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -81,7 +82,7 @@ def bridge_voxel_gaps(
             continue
 
         start, end = best_pair
-        for idx in _voxels_on_segment(start, end):
+        for idx in voxels_on_segment(start, end):
             bridged[idx[0], idx[1], idx[2]] = True
         bridges += 1
 
@@ -248,23 +249,28 @@ def _mesh_surface_gap(
     )
 
 
-def _voxels_on_segment(
-    start: np.ndarray,
-    end: np.ndarray,
+def voxels_on_segment(
+    start: Sequence[int] | np.ndarray | None,
+    end: Sequence[int] | np.ndarray | None,
 ) -> list[tuple[int, int, int]]:
-    start_i = np.round(start).astype(np.int64)
-    end_i = np.round(end).astype(np.int64)
-    delta = end_i - start_i
-    steps = int(np.max(np.abs(delta)))
-    if steps == 0:
-        return [(int(start_i[0]), int(start_i[1]), int(start_i[2]))]
-
-    points: list[tuple[int, int, int]] = []
+    """Voxels on the straight line from ``start`` to ``end``, both ends included, one per step
+    along the longest axis (a point gives itself twice). A missing end gives none."""
+    if start is None or end is None:
+        return []
+    x0, y0, z0 = (int(value) for value in start)
+    x1, y1, z1 = (int(value) for value in end)
+    steps = max(abs(x1 - x0), abs(y1 - y0), abs(z1 - z0), 1)
+    voxels: list[tuple[int, int, int]] = []
     for step in range(steps + 1):
         t = step / steps
-        idx = np.round(start_i + delta * t).astype(np.int64)
-        points.append((int(idx[0]), int(idx[1]), int(idx[2])))
-    return points
+        voxels.append(
+            (
+                int(round(x0 + (x1 - x0) * t)),
+                int(round(y0 + (y1 - y0) * t)),
+                int(round(z0 + (z1 - z0) * t)),
+            )
+        )
+    return voxels
 
 
 def _bridge_cylinder(
@@ -296,7 +302,7 @@ def _bridge_cylinder(
 
 def _sample_color(mesh: trimesh.Trimesh) -> np.ndarray:
     colors = vertex_colors(mesh)
-    if len(colors) == 0:
+    if colors is None or len(colors) == 0:
         return np.array([200, 200, 200, 255], dtype=np.uint8)
     return colors[len(colors) // 2]
 

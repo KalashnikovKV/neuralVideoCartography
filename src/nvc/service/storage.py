@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -46,6 +47,27 @@ class LocalStore:
             yield path
         finally:
             path.unlink(missing_ok=True)
+
+    def sweep_incoming(self, older_than_sec: float, now: float | None = None) -> int:
+        """Remove files left in ``incoming`` by a process that died while writing them.
+
+        A file younger than ``older_than_sec`` may still be written to and stays. Returns how
+        many were removed.
+        """
+        folder = self.root / INCOMING
+        if not folder.is_dir():
+            return 0
+        moment = time.time() if now is None else now
+        removed = 0
+        for path in folder.iterdir():
+            try:
+                if path.is_file() and moment - path.stat().st_mtime > older_than_sec:
+                    path.unlink()
+                    removed += 1
+            except FileNotFoundError:
+                # Adopted or removed by its writer in the meantime.
+                continue
+        return removed
 
     def adopt(self, key: str, path: Path) -> None:
         """Move a file written to an ``incoming`` path under ``key``, atomically."""

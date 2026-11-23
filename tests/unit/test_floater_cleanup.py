@@ -3,8 +3,6 @@ from typing import cast
 import numpy as np
 import trimesh
 
-from nvc.reconstruct.carve import filter_metric_points_by_depth_consistency
-from nvc.reconstruct.fusion import MetricDepthFrames
 from nvc.reconstruct.meshing import _component_face_ratio, cleanup_mesh, clip_mesh_below_floor
 from nvc.types.config import PipelineConfig
 
@@ -60,47 +58,3 @@ def test_clip_mesh_below_floor() -> None:
     clipped = clip_mesh_below_floor(mesh, config)
 
     assert len(clipped.faces) == 2
-
-
-def test_filter_metric_points_drops_floater() -> None:
-    intrinsic = np.array(
-        [
-            [180.0, 0.0, 128.0],
-            [0.0, 180.0, 96.0],
-            [0.0, 0.0, 1.0],
-        ],
-        dtype=np.float64,
-    )
-    depth = np.full((192, 256), 1.0, dtype=np.float32)
-    metric = MetricDepthFrames(
-        depths=[depth, depth],
-        confidences=[None, None],
-        intrinsic=intrinsic,
-        source="arkit_smoothed_scene_depth",
-    )
-
-    ground = np.array([[0.0, 0.0, -1.0], [0.1, 0.0, -1.0]], dtype=np.float64)
-    floater = np.array([[0.0, 0.0, -0.55]], dtype=np.float64)
-    points = np.vstack([ground, floater])
-    colors = np.ones((len(points), 3), dtype=np.float64)
-
-    identity = np.eye(4, dtype=np.float64)
-    side = identity.copy()
-    side[:3, 3] = [0.05, 0.0, 0.0]
-
-    config = PipelineConfig(
-        depth_near_m=0.1,
-        depth_far_m=3.0,
-        metric_consistency_tolerance_m=0.05,
-        metric_min_consistent_views=2,
-    )
-    filtered, _ = filter_metric_points_by_depth_consistency(
-        points,
-        colors,
-        metric,
-        [identity, side],
-        config,
-        pose_source="arkit",
-    )
-
-    assert len(filtered) < len(points)

@@ -16,26 +16,23 @@ from nvc.ingest.depth_bundle import (
 )
 from nvc.ingest.frames import FrameBatch, extract_keyframes
 from nvc.ingest.video import IngestResult
+from nvc.platform.modules import modules_available
 from nvc.reconstruct.depth import DepthEstimator
-from nvc.reconstruct.fusion import (
-    MetricDepthFrames,
-    estimate_depth_maps,
-    fuse_frames_to_mesh,
-    fuse_metric_frames_to_mesh,
-)
+from nvc.reconstruct.fusion import MetricDepthFrames
+from nvc.reconstruct.hole_capping import cap_straight_holes, fill_gap_above_square
 from nvc.reconstruct.meshing import (
     append_zone_floor_square,
-    cap_straight_holes,
     cleanup_mesh,
     clip_mesh_above,
     dominant_floor_y,
     drop_downward_faces,
     drop_floor_underside,
-    fill_gap_above_square,
     scene_clip_y,
     smooth_above_floor,
     zone_square_y,
 )
+from nvc.reconstruct.metric_fusion import fuse_metric_frames_to_mesh
+from nvc.reconstruct.monocular import estimate_depth_maps, fuse_frames_to_mesh
 from nvc.reconstruct.poses import (
     PosesRequiredError,
     PoseValidationError,
@@ -58,6 +55,9 @@ class ReconstructResult:
     warnings: list[str]
     # Added to capture (ARKit world) coordinates to get map coordinates: the map is centred.
     capture_offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    # Centre of the map zone in capture coordinates: the configured one, or the one fusion
+    # estimated without it; None when neither is known.
+    zone_center_m: tuple[float, float, float] | None = None
 
 
 class ReconstructionError(CaptureError, RuntimeError):
@@ -85,12 +85,15 @@ def reconstruct_geometry(
     if frames is None or not frames.frames:
         raise ReconstructionError("Could not extract frames from the video.")
 
-    if not _geometry_deps_available():
+    # OpenCV and Open3D: enough for captures with device (LiDAR) depth.
+    if not modules_available("cv2", "open3d"):
         msg = 'Geometry dependencies missing. Install with: pip install -e ".[worker]"'
         raise ReconstructionError(msg)
 
     try:
-        mesh, method = _reconstruct_from_frames(frames, config, poses_path, depth_index_path)
+        mesh, method, zone_center = _reconstruct_from_frames(
+            frames, config, poses_path, depth_index_path
+        )
     except (
         PoseValidationError,
         PosesRequiredError,
@@ -110,6 +113,9 @@ def reconstruct_geometry(
         method=method,
         warnings=[],
         capture_offset_m=(float(offset[0]), float(offset[1]), float(offset[2])),
+        zone_center_m=None
+        if zone_center is None
+        else (float(zone_center[0]), float(zone_center[1]), float(zone_center[2])),
     )
 
 
@@ -122,7 +128,7 @@ def _reconstruct_from_frames(
     config: PipelineConfig,
     poses_path: Path | None,
     depth_index_path: Path | None,
-) -> tuple[trimesh.Trimesh, str]:
+) -> tuple[trimesh.Trimesh, str, np.ndarray | None]:
     if poses_path is None:
         msg = "Camera poses are required for depth fusion."
         raise PosesRequiredError(msg)
@@ -135,6 +141,9 @@ def _reconstruct_from_frames(
     )
 
     metric = _load_metric_depth(batch, config, depth_index_path)
+    zone_center = (
+        None if config.zone_center_m is None else np.asarray(config.zone_center_m, dtype=np.float64)
+    )
 
     if metric is not None:
         _log(
@@ -142,13 +151,15 @@ def _reconstruct_from_frames(
             f"poses={pose_bundle.source})..."
         )
         _log("[2/4] fusing depth...")
-        mesh = fuse_metric_frames_to_mesh(
+        mesh, fused_center = fuse_metric_frames_to_mesh(
             batch,
             metric,
             poses,
             config,
             pose_source=pose_bundle.source,
         )
+        if zone_center is None:
+            zone_center = fused_center
         method = "metric_depth_fusion"
         fused_tsdf = True
     else:
@@ -156,7 +167,8 @@ def _reconstruct_from_frames(
             f"[1/4] depth estimation ({len(batch.frames)} frames, {config.depth_model}, "
             f"poses={pose_bundle.source})..."
         )
-        if not _depth_model_available():
+        # PyTorch and transformers estimate depth when the capture has none.
+        if not modules_available("torch", "transformers"):
             msg = 'No device depth and no depth model. Install with: pip install -e ".[full]"'
             raise ReconstructionError(msg)
         estimator = DepthEstimator(model_name=config.depth_model)
@@ -177,10 +189,10 @@ def _reconstruct_from_frames(
 
     _log("[3/4] post-processing mesh...")
     if fused_tsdf:
-        mesh = cleanup_mesh(mesh, smooth=False, config=config, bridge=False)
+        mesh = cleanup_mesh(mesh, config=config, bridge=False)
         _log("  TSDF surface kept")
     else:
-        mesh = cleanup_mesh(mesh, smooth=False, config=config)
+        mesh = cleanup_mesh(mesh, config=config)
         before = len(mesh.faces)
         floor_level = dominant_floor_y(mesh)
         if floor_level is None:
@@ -193,7 +205,7 @@ def _reconstruct_from_frames(
             mesh = smooth_above_floor(mesh, floor_level if floor_after is None else floor_after)
             _log(f"  floor underside removed, object smoothed: {before} -> {len(mesh.faces)} faces")
     floor_y = dominant_floor_y(mesh)
-    mesh = _clip_to_map_zone(mesh, config)
+    mesh = _clip_to_map_zone(mesh, zone_center)
     clip_y = scene_clip_y(mesh, floor_y)
     before = len(mesh.faces)
     mesh = clip_mesh_above(mesh, clip_y)
@@ -201,9 +213,9 @@ def _reconstruct_from_frames(
     before = len(mesh.faces)
     mesh = cap_straight_holes(mesh)
     _log(f"  straight hole caps: {before} -> {len(mesh.faces)} faces")
-    mesh = _lay_zone_floor(mesh, config, floor_y if floor_y is not None else clip_y)
+    mesh = _lay_zone_floor(mesh, config, floor_y if floor_y is not None else clip_y, zone_center)
     _log(f"[4/4] mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces")
-    return mesh, method
+    return mesh, method, zone_center
 
 
 def _load_metric_depth(
@@ -256,6 +268,7 @@ def _lay_zone_floor(
     mesh: trimesh.Trimesh,
     config: PipelineConfig,
     floor_y: float | None,
+    zone_center: np.ndarray | None,
 ) -> trimesh.Trimesh:
     """Put the capture-zone square under the scene and close the gap above it."""
     if len(mesh.faces) == 0 or not config.safety_square:
@@ -264,8 +277,8 @@ def _lay_zone_floor(
         return mesh
     if floor_y is None:
         floor_y = float(mesh.bounds[0, 1])
-    if config.zone_center_m is not None:
-        center = np.asarray(config.zone_center_m, dtype=np.float64)
+    if zone_center is not None:
+        center = zone_center
     else:
         bounds = mesh.bounds
         center = np.array(
@@ -290,11 +303,11 @@ def _lay_zone_floor(
     )
 
 
-def _clip_to_map_zone(mesh: trimesh.Trimesh, config: PipelineConfig) -> trimesh.Trimesh:
+def _clip_to_map_zone(mesh: trimesh.Trimesh, zone_center: np.ndarray | None) -> trimesh.Trimesh:
     """Cut the finished map to the 80×80 cm square."""
     size_m = DEFAULT_ZONE_SIZE_M
-    if config.zone_center_m is not None:
-        mesh = clip_mesh_to_zone(mesh, np.asarray(config.zone_center_m, dtype=np.float64), size_m)
+    if zone_center is not None:
+        mesh = clip_mesh_to_zone(mesh, zone_center, size_m)
     if horizontal_span_m(mesh) <= size_m + 1e-3:
         return mesh
     raise ZoneCropError(
@@ -308,26 +321,6 @@ def center_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     centered = mesh.copy()
     centered.apply_translation(-centered.centroid)
     return centered
-
-
-def _geometry_deps_available() -> bool:
-    """OpenCV and Open3D: enough for captures with device (LiDAR) depth."""
-    try:
-        import cv2  # noqa: F401
-        import open3d  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-def _depth_model_available() -> bool:
-    """PyTorch and transformers: needed only to estimate depth when the capture has none."""
-    try:
-        import torch  # noqa: F401
-        import transformers  # noqa: F401
-    except ImportError:
-        return False
-    return True
 
 
 def _estimate_coverage(ingest: IngestResult, extracted_frames: int) -> float:

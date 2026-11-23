@@ -1,6 +1,6 @@
 import numpy as np
 
-from nvc.reconstruct.fusion import _inpaint_depth_holes
+from nvc.reconstruct.fusion import inpaint_depth_holes
 
 
 def test_inpaint_depth_holes_fills_invalid_pixels() -> None:
@@ -11,7 +11,7 @@ def test_inpaint_depth_holes_fills_invalid_pixels() -> None:
     confidence[2, 2] = 0
     confidence[2, 3] = 0
 
-    filled = _inpaint_depth_holes(depth, confidence, min_confidence=1)
+    filled = inpaint_depth_holes(depth, confidence, min_confidence=1)
 
     assert np.isfinite(filled[2, 2])
     assert filled[2, 2] > 0.0

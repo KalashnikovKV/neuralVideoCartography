@@ -7,6 +7,7 @@ from nvc.reconstruct.gap_bridge import (
     bridge_mesh_gaps,
     bridge_vertical_column_gaps,
     bridge_voxel_gaps,
+    voxels_on_segment,
 )
 
 
@@ -56,3 +57,9 @@ def test_bridge_mesh_gaps_skips_distant_parts() -> None:
     mesh = cast(trimesh.Trimesh, trimesh.util.concatenate([lower, upper]))
     bridged = bridge_mesh_gaps(mesh, max_gap_m=0.1, min_gap_m=0.01)
     assert len(bridged.faces) == len(mesh.faces)
+
+
+def test_voxels_on_segment_includes_endpoints() -> None:
+    voxels = voxels_on_segment((0, 0, 0), (3, 0, 0))
+    assert voxels == [(0, 0, 0), (1, 0, 0), (2, 0, 0), (3, 0, 0)]
+    assert voxels_on_segment(None, (1, 1, 1)) == []

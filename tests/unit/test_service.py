@@ -719,14 +719,14 @@ def test_the_build_gets_no_service_settings(monkeypatch: pytest.MonkeyPatch) -> 
 def test_build_job_writes_the_capture_photo_after_the_package(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import nvc.export.capture_frame
     import nvc.pipeline
-    import nvc.service.capture_frame
     from nvc.service import build_job
 
     calls: list[str] = []
     monkeypatch.setattr(nvc.pipeline, "build_map", lambda *a, **kw: calls.append("package"))
     monkeypatch.setattr(
-        nvc.service.capture_frame,
+        nvc.export.capture_frame,
         "write_capture_frame",
         lambda video, poses, metadata, out: calls.append(f"photo {out.name}"),
     )

@@ -101,10 +101,11 @@ src/nvc/service/
 ├── security.py             body limits, Origin check, security headers, rate limiters (memory, Redis)
 ├── logs.py                 JSON logs, request ids, request metrics, the JSON 500 for unexpected errors
 ├── storage.py              LocalStore: objects written beside their keys and renamed in, links
-├── bundle.py, capture_frame.py, settings.py, migrate.py, schemas.py
+├── bundle.py, settings.py, migrate.py, schemas.py
 └── cli.py                  nvc-service: api, worker, migrate, links, references, purge, erasure
 src/nvc/errors.py           CaptureError: the pipeline's rejections, each with its reason code
 src/nvc/checksum.py         SHA-256 of files and streams in 1 MB chunks (service and pipeline)
+src/nvc/export/capture_frame.py  the capture photo (frame.jpg) and its camera in map coordinates
 db/                         migrations (plain SQL), roles, seed data — see docs/database.md
 deploy/monitoring/          Prometheus scrape config and alert rules (with unit tests),
                             Alertmanager (optional Telegram), Grafana datasource, dashboard

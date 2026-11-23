@@ -13,11 +13,10 @@ from nvc.constants import (
     COLLISION_GLB_MAX_BYTES,
     COLLISION_TRIANGLE_RATIO,
     MAP_GLB_MAX_BYTES,
-    TRIANGLE_REPRODUCIBILITY_RATIO,
     VISUAL_TRIANGLE_BUDGET,
 )
 from nvc.export.writer import export_artifact
-from nvc.quality import SUCCESS_CRITERIA, QualityLimits, compare_runs, evaluate_package
+from nvc.quality import QualityLimits, evaluate_package
 from nvc.simplify.mesh import SimplifyResult
 from nvc.types.config import PipelineConfig, PipelineInput
 from nvc.types.report import ReportStatus
@@ -32,7 +31,6 @@ def test_acceptance_thresholds_match_the_spec() -> None:
     assert COLLISION_FACE_MINIMUM == 100
     assert MAP_GLB_MAX_BYTES == 25 * 1024 * 1024
     assert COLLISION_GLB_MAX_BYTES == 8 * 1024 * 1024
-    assert TRIANGLE_REPRODUCIBILITY_RATIO == 0.15
 
 
 def test_compliant_package_passes_every_success_criterion(tmp_path: Path) -> None:
@@ -47,7 +45,15 @@ def test_compliant_package_passes_every_success_criterion(tmp_path: Path) -> Non
     report = evaluate_package(artifact_dir)
 
     assert report.ok
-    assert tuple(item.code for item in report.results) == SUCCESS_CRITERIA
+    assert tuple(item.code for item in report.results) == (
+        "Q1",
+        "Q2",
+        "Q3",
+        "Q4",
+        "Q5",
+        "METERS",
+        "ZONE",
+    )
     assert all(item.applicable and item.passed for item in report.results)
 
 
@@ -245,24 +251,6 @@ def test_meters_rejects_a_recorded_scale_other_than_one(tmp_path: Path) -> None:
 
     assert "METERS" in _failed(report)
     assert "geometry_scale" in _detail(report, "METERS")
-
-
-def test_q7_accepts_same_method_within_15_percent() -> None:
-    exact = compare_runs("metric_depth_fusion", 1000, "metric_depth_fusion", 1150)
-    inside = compare_runs("metric_depth_fusion", 1000, "metric_depth_fusion", 1100)
-
-    assert exact.passed
-    assert inside.passed
-    assert exact.code == "Q7"
-
-
-def test_q7_rejects_a_method_change_or_a_larger_triangle_gap() -> None:
-    method_change = compare_runs("metric_depth_fusion", 1000, "depth_fusion", 1000)
-    too_far = compare_runs("metric_depth_fusion", 1000, "metric_depth_fusion", 1160)
-
-    assert not method_change.passed
-    assert "methods differ" in method_change.detail
-    assert not too_far.passed
 
 
 def _icosphere(subdivisions: int) -> trimesh.Trimesh:

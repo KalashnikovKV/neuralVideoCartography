@@ -1,12 +1,13 @@
 import numpy as np
 
-from nvc.reconstruct.fusion import _z_forward_sign, normalize_depth_maps_globally
+from nvc.reconstruct.fusion import forward_z_sign
+from nvc.reconstruct.monocular import normalize_depth_maps_globally
 
 
-def test_z_forward_sign_for_mobile_sources() -> None:
-    assert _z_forward_sign("arkit") == -1.0
-    assert _z_forward_sign("arcore") == -1.0
-    assert _z_forward_sign("unknown") == 1.0
+def test_forward_z_sign_for_mobile_sources() -> None:
+    assert forward_z_sign("arkit") == -1.0
+    assert forward_z_sign("arcore") == -1.0
+    assert forward_z_sign("unknown") == 1.0
 
 
 def test_normalize_depth_maps_globally_uses_shared_range() -> None:

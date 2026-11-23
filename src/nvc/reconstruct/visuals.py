@@ -14,8 +14,19 @@ import trimesh
 from trimesh.visual.color import ColorVisuals
 
 
-def vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray:
-    return np.asarray(cast(ColorVisuals, mesh.visual).vertex_colors)
+def vertex_colors(mesh: trimesh.Trimesh, *, stored_only: bool = False) -> np.ndarray | None:
+    """RGBA of every vertex, or None when there is no colour per vertex.
+
+    trimesh also answers for a mesh without stored vertex colours: with its default grey, or with
+    face colours spread over the vertices. ``stored_only`` turns those answers down.
+    """
+    visual = mesh.visual
+    if stored_only and getattr(visual, "kind", None) != "vertex":
+        return None
+    colors = getattr(visual, "vertex_colors", None)
+    if colors is None or len(colors) != len(mesh.vertices):
+        return None
+    return np.asarray(colors)
 
 
 def set_vertex_colors(mesh: trimesh.Trimesh, colors: np.ndarray) -> None:

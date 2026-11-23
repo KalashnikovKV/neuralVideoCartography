@@ -6,7 +6,7 @@ import trimesh
 
 from nvc._version import __version__
 from nvc.checksum import sha256_file
-from nvc.constants import CENTERED_CENTROID_TOLERANCE_M
+from nvc.quality import is_centered
 from nvc.simplify.mesh import SimplifyResult
 from nvc.types.artifact import MapArtifact
 from nvc.types.config import PipelineInput
@@ -39,7 +39,7 @@ def export_artifact(
 
     bounds = _bounds_from_mesh(simplify_result.visual_mesh)
     bounds_json.write_text(json.dumps(bounds, indent=2), encoding="utf-8")
-    centered = _is_centered(simplify_result.visual_mesh)
+    centered = is_centered(simplify_result.visual_mesh)
 
     report = _build_report(
         coverage=coverage,
@@ -69,12 +69,6 @@ def export_artifact(
         report_json=report_json,
         report=report,
     )
-
-
-def _is_centered(mesh: trimesh.Trimesh, tolerance_m: float = CENTERED_CENTROID_TOLERANCE_M) -> bool:
-    centroid = mesh.centroid
-    offset = float(centroid[0] ** 2 + centroid[1] ** 2 + centroid[2] ** 2) ** 0.5
-    return offset <= tolerance_m
 
 
 def _bounds_from_mesh(mesh: trimesh.Trimesh) -> dict:
@@ -136,7 +130,7 @@ def _build_manifest(
         "pipeline_version": __version__,
         "reconstruction_method": reconstruction_method,
         "created_at": datetime.now(tz=UTC).isoformat(),
-        "source_video": str(pipeline_input.video),
+        "source_video": pipeline_input.video.name,
         "units": "meters",
         "up_axis": "Y",
         "centered": centered,

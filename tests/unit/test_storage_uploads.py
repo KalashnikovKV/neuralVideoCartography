@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import timedelta
@@ -230,3 +231,38 @@ def test_a_reference_that_cannot_be_recorded_leaves_no_file(
         main(["add-reference", str(sample), "--label", "S1"])
     stored = settings.storage_dir / "objects" / "captures"
     assert not stored.exists() or list(stored.iterdir()) == []
+
+
+def test_files_an_interrupted_upload_left_are_swept_after_a_day(tmp_path: Path) -> None:
+    store = LocalStore(tmp_path / "objects")
+    assert store.sweep_incoming(60) == 0  # no incoming folder yet
+    folder = tmp_path / "objects" / INCOMING
+    folder.mkdir()
+    old, fresh = folder / "old", folder / "fresh"
+    old.write_bytes(b"half a capture")
+    fresh.write_bytes(b"still arriving")
+    day = 24 * 3600
+    moment = 10 * day
+    os.utime(old, (moment - 2 * day, moment - 2 * day))
+    os.utime(fresh, (moment - 60, moment - 60))
+
+    assert store.sweep_incoming(day, now=moment) == 1
+    assert not old.exists() and fresh.exists()
+
+
+def test_the_daily_purge_sweeps_stray_uploads(
+    tmp_path: Path, settings: Settings, caplog: pytest.LogCaptureFixture
+) -> None:
+    from nvc.service import worker
+    from nvc.service.cache import JobLists, NoCache
+
+    store = LocalStore(settings.storage_dir / "objects")
+    stray = store.root / INCOMING / "stray"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_bytes(b"left by a crashed upload")
+    long_ago = 0
+    os.utime(stray, (long_ago, long_ago))
+    with caplog.at_level(logging.INFO, logger="nvc.worker"):
+        worker._purge(connect(settings.database_url), store, 90, JobLists(NoCache()))
+    assert not stray.exists()
+    assert "1 stray uploads" in caplog.text

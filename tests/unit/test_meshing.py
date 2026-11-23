@@ -3,14 +3,13 @@ from typing import cast
 import numpy as np
 import trimesh
 
+from nvc.reconstruct.hole_capping import cap_straight_holes, fill_gap_above_square
 from nvc.reconstruct.meshing import (
     append_zone_floor_square,
-    cap_straight_holes,
     clip_mesh_above,
     dominant_floor_y,
     drop_downward_faces,
     drop_floor_underside,
-    fill_gap_above_square,
     pointcloud_to_mesh,
     scene_clip_y,
     smooth_above_floor,
@@ -67,7 +66,8 @@ def test_drop_downward_faces_keeps_the_top_and_the_walls() -> None:
     assert len(cropped.faces) < len(box.faces)
     assert float(cropped.face_normals[:, 1].min()) >= -1e-6
     assert float(cropped.vertices[:, 1].max()) == 0.1
-    assert len(vertex_colors(cropped)) == len(cropped.vertices)
+    colors = vertex_colors(cropped)
+    assert colors is not None and len(colors) == len(cropped.vertices)
 
 
 def test_drop_downward_faces_rejects_an_underside_only_mesh() -> None:
@@ -150,7 +150,8 @@ def test_zone_floor_square_matches_the_capture_zone_and_sits_under_the_floor() -
     assert abs(float(added[:, 0].mean()) - 1.0) < 1e-6
     assert abs(float(added[:, 2].mean()) + 2.0) < 1e-6
     assert float(paved.face_normals[-1, 1]) > 0.5
-    assert np.all(vertex_colors(paved)[-4:, :3] == 255)
+    colors = vertex_colors(paved)
+    assert colors is not None and np.all(colors[-4:, :3] == 255)
 
 
 def test_safety_square_off_leaves_the_mesh_alone() -> None:
@@ -158,7 +159,7 @@ def test_safety_square_off_leaves_the_mesh_alone() -> None:
     from nvc.types.config import PipelineConfig
 
     floor = _sheet(0.0, normal_up=True)
-    laid = _lay_zone_floor(floor, PipelineConfig(safety_square=False), 0.0)
+    laid = _lay_zone_floor(floor, PipelineConfig(safety_square=False), 0.0, None)
 
     assert len(laid.faces) == len(floor.faces)
     assert len(laid.vertices) == len(floor.vertices)

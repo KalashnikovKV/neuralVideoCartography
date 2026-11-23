@@ -4,10 +4,7 @@ import trimesh
 
 from nvc.reconstruct.zone_crop import (
     ZoneCropError,
-    clip_below_height,
     clip_mesh_to_zone,
-    crop_to_zone,
-    estimate_support_height,
     estimate_zone_center,
     horizontal_span_m,
 )
@@ -57,30 +54,6 @@ def test_estimate_zone_center_without_valid_depth() -> None:
     assert estimate_zone_center([depth], [np.eye(4)], INTRINSIC, z_forward_sign=-1.0) is None
 
 
-def test_crop_to_zone() -> None:
-    points = np.array(
-        [[0.0, 0.0, 0.0], [0.4, 0.0, 0.4], [2.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
-        dtype=np.float64,
-    )
-    colors = np.zeros_like(points)
-
-    cropped, cropped_colors = crop_to_zone(points, colors, np.zeros(3), 1.0)
-
-    # The crop is a vertical column: height is never a reason to discard a point.
-    assert len(cropped) == 3
-    assert len(cropped_colors) == 3
-
-
-def test_crop_to_zone_drops_points_outside_the_square() -> None:
-    points = np.array([[5.0, 0.0, 5.0]], dtype=np.float64)
-    colors = np.zeros_like(points)
-
-    cropped, cropped_colors = crop_to_zone(points, colors, np.zeros(3), 0.8)
-
-    assert len(cropped) == 0
-    assert len(cropped_colors) == 0
-
-
 def test_clip_mesh_to_zone_cuts_a_room_down_to_80cm() -> None:
     room = trimesh.creation.box(extents=[4.0, 0.2, 3.0])
 
@@ -98,41 +71,6 @@ def test_clip_mesh_to_zone_rejects_a_miss() -> None:
 
     with pytest.raises(ZoneCropError):
         clip_mesh_to_zone(room, np.zeros(3), 0.8)
-
-
-def test_estimate_support_height_finds_sofa_not_floor() -> None:
-    rng = np.random.default_rng(0)
-    seat = np.column_stack(
-        [
-            rng.uniform(-0.5, 0.5, 4000),
-            rng.normal(-0.85, 0.005, 4000),
-            rng.uniform(-0.5, 0.5, 4000),
-        ]
-    )
-    floor = np.column_stack(
-        [
-            rng.uniform(-0.5, 0.5, 300),
-            rng.normal(-1.27, 0.005, 300),
-            rng.uniform(-0.5, 0.5, 300),
-        ]
-    )
-
-    support = estimate_support_height(np.vstack([seat, floor]))
-
-    assert support == pytest.approx(-0.85, abs=0.03)
-
-
-def test_estimate_support_height_needs_points() -> None:
-    assert estimate_support_height(np.zeros((10, 3))) is None
-
-
-def test_clip_below_height() -> None:
-    points = np.array([[0.0, 0.0, 0.0], [0.0, -0.5, 0.0]], dtype=np.float64)
-    colors = np.zeros_like(points)
-
-    kept, _ = clip_below_height(points, colors, 0.0, 0.02)
-
-    assert len(kept) == 1
 
 
 def _clip_face_by_face(corners: np.ndarray, planes: tuple) -> np.ndarray:

@@ -21,8 +21,9 @@ nvc-service schema-sql > db/schema.sql        # after changing a migration
 ## Layout
 
 - `src/nvc/pipeline.py`, `cli.py`, `quality.py` — entry points and quality budgets
-- `src/nvc/ingest/` video, frames, metadata, depth bundle · `reconstruct/` poses, depth, fusion, TSDF, zone crop, meshing
-- `src/nvc/simplify/` visual + collision budgets · `export/` package writer · `types/` pydantic config/report/artifact
+- `src/nvc/ingest/` video, frames, metadata, depth bundle · `reconstruct/` poses, depth, fusion (shared helpers),
+  metric fusion (LiDAR), monocular fallback, TSDF, zone crop, meshing, hole capping
+- `src/nvc/simplify/` visual + collision budgets · `export/` package writer, capture photo · `types/` pydantic config/report/artifact
 - `src/nvc/service/` — job service in layers: `api/` (FastAPI routes) → `domain/` (rules, no HTTP/SQL) → `repositories/` (all queries, ORM entities in `models.py` mapped onto `db.py` tables); build worker, `nvc-service` CLI (migrate, links, references, purge, erasure); JSON logs in `logs.py`; build queue in RabbitMQ (`queue.py`), cache and shared rate limits in Redis (`cache.py`), Prometheus metrics (`metrics.py`), monitoring config in `deploy/monitoring/`
 - `db/` — Alembic migrations (plain SQL in `UPGRADE`/`DOWNGRADE`), roles init, reference and demo seeds; `docs/database.md` describes the schema
 - `schemas/*.json` — poses / metadata / manifest / report contracts
