@@ -37,9 +37,9 @@ def fuse_metric_frames_to_mesh(
     """Fuse device depth into one surface cut to the map zone. Open3D TSDF is used only where
     it is stable.
 
-    Also returns the zone centre the Open3D path cut to (the configured one, or the one it
-    estimated without it). The numpy TSDF returns None: a capture without a zone anchor has
-    never had its estimated centre carried past fusion on that path.
+    Also returns the zone centre the surface was cut to: the configured one, or the one
+    estimated without it. Both TSDF paths return it, so a capture without a zone anchor is
+    built the same way on every platform.
     """
     zone_center = resolve_zone_center(metric, poses, config, pose_source=pose_source)
     if config.use_tsdf and open3d_tsdf_usable():
@@ -69,7 +69,7 @@ def fuse_metric_frames_to_mesh(
         zone_center=zone_center,
     )
     print(f"  numpy TSDF mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces", flush=True)
-    return mesh, None
+    return mesh, zone_center
 
 
 def resolve_zone_center(

@@ -45,7 +45,6 @@ class PipelineConfig(BaseModel):
     voxel_closing_iterations: int = Field(default=1, ge=0, le=6)
     depth_inpaint_holes: bool = Field(default=True)
     min_component_face_ratio: float = Field(default=0.05, ge=0.01, le=0.5)
-    metric_consistency_tolerance_m: float = Field(default=0.04, gt=0.0, le=0.2)
     metric_min_consistent_views: int = Field(default=2, ge=1, le=8)
     safety_square: bool = Field(
         default=True,
