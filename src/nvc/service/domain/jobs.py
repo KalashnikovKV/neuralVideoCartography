@@ -3,23 +3,24 @@
 Rules: only a phone adds captures and only a reviewer builds samples; an owner has at most
 three builds queued or running; the same capture sent again returns its job, and after a
 failure of the service (not of the capture) it is queued again; a job of someone else is
-"not found". An upload is checked on disk before anything is stored, and the transactions are
-short: none is open while a file is received or copied. A job is handed to the build queue
-only after its row is committed, and every change of an owner's jobs tells the job-list cache.
+"not found". An upload is written once, on the store's volume, checked there and renamed under
+its key, so a broken upload is never stored; the transactions are short: none is open while a
+file is received. A job is handed to the build queue only after its row is committed, and every
+change of an owner's jobs tells the job-list cache.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
-import tempfile
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from sqlalchemy.exc import IntegrityError
 
-from nvc.service.bundle import BundleError, capture_info, missing_parts, zip_names
+from nvc.checksum import SizeExceeded, sha256_stream
+from nvc.service.bundle import BundleError, Contents, read_bundle
 from nvc.service.cache import JobLists
 from nvc.service.db import FAULT_SERVICE, OWNER_GUEST, new_job_id, now
 from nvc.service.domain.access import Caller
@@ -28,13 +29,13 @@ from nvc.service.metrics import JOBS_QUEUED, QUEUE_PUBLISH_ERRORS
 from nvc.service.models import Capture, JobView
 from nvc.service.queue import JobQueue
 from nvc.service.repositories import Jobs, Owners, UnitsOfWork
+from nvc.service.settings import Settings
 from nvc.service.storage import LocalStore
 
 log = logging.getLogger("nvc.jobs")
 
 MAX_ACTIVE_JOBS = 3
 BUSY = "Three maps are already being built. Wait until one finishes."
-TOO_LARGE = "The capture file is larger than 400 MB."
 NO_SUCH_FILE = "There is no such file in the package."
 NO_MAP = "This map was not found."
 NOT_READY = "Only a ready map has a package to download."
@@ -42,8 +43,19 @@ PHONE_UPLOADS = "Captures are added from the NVC Maps app on a phone."
 REVIEWERS_ONLY = "Sample captures are available with the reviewer link."
 NO_SAMPLE = "This sample capture was not found."
 SUCCESS = "success"
+FAIL = "fail"
 PACKAGE_ZIP = "package.zip"
-CHUNK_BYTES = 1024 * 1024
+# Opening a job restarts its retention period; a page that polls does not write every time.
+REOPENED_AFTER = timedelta(hours=1)
+
+
+def too_large(max_upload_bytes: int) -> str:
+    """The answer to an upload over the size limit."""
+    return f"The capture file is larger than {max_upload_bytes // (1024 * 1024)} MB."
+
+
+# The answer with the default limit, for the API document.
+TOO_LARGE = too_large(Settings.max_upload_bytes)
 
 
 @dataclass(frozen=True)
@@ -64,7 +76,7 @@ class Sample:
 
 @dataclass(frozen=True)
 class PackageFile:
-    storage_key: str
+    path: Path
     media_type: str
     download_name: str | None
 
@@ -85,6 +97,7 @@ class JobService:
         self.units = units
         self.store = store
         self.max_upload_bytes = max_upload_bytes
+        self.too_large = too_large(max_upload_bytes)
         self.queue = queue
         self.lists = lists
 
@@ -107,10 +120,15 @@ class JobService:
             return Jobs(db).views_of(owner_id, status)
 
     def get(self, owner_id: str, job_id: str) -> JobView:
-        """The owner's job; opening it restarts its retention period."""
-        view = self._own(owner_id, job_id)
+        """The owner's job; opening it restarts its retention period (at most once an hour)."""
         with self.units.begin() as db:
-            Jobs(db).opened(job_id, now())
+            jobs = Jobs(db)
+            view = jobs.view_of(owner_id, job_id)
+            if view is None:
+                raise NotFound(NO_MAP)
+            moment = now()
+            if view.last_opened_at < moment - REOPENED_AFTER:
+                jobs.opened(job_id, moment)
         return view
 
     def file(self, owner_id: str, job_id: str, name: str) -> PackageFile:
@@ -125,7 +143,7 @@ class JobService:
         if found.storage_key is None:
             raise NotFound(NO_SUCH_FILE)
         download = f"{job_id}.zip" if name == PACKAGE_ZIP else None
-        return PackageFile(found.storage_key, found.media_type, download)
+        return PackageFile(self.store.path(found.storage_key), found.media_type, download)
 
     def _own(self, owner_id: str, job_id: str) -> JobView:
         with self.units.begin() as db:
@@ -137,31 +155,27 @@ class JobService:
     # --- Adding a capture ---------------------------------------------------------------
 
     def upload(self, owner_id: str, stream: BinaryIO) -> Added:
-        """Queue a capture bundle (zip) received as a stream."""
+        """Queue a capture bundle (zip) received as a stream.
+
+        The upload is written once, on the store's volume, and renamed under its key.
+        """
         self._check_room(owner_id)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "bundle.zip"
+        with self.store.incoming() as path:
             sha, size = self._receive(stream, path)
-            _check_bundle(path)
+            contents = _check_bundle(path)
             with self.units.begin() as db:
                 existing = Jobs(db).latest_with_hash(owner_id, sha)
-            if existing and existing.status == "fail" and existing.fault == FAULT_SERVICE:
+            if existing and existing.status == FAIL and existing.fault == FAULT_SERVICE:
                 # The service failed, not the capture: sending it again builds it again.
-                self.store.put(existing.storage_key, path)
-                with self.units.begin() as db:
-                    jobs = Jobs(db)
-                    jobs.queue_again(existing.id, now())
-                    view = jobs.view(existing.id)
-                self._queued(owner_id, existing.id, "requeue")
-                return Added(view, created=True)
+                self.store.adopt(existing.storage_key, path)
+                return self._queue_again(owner_id, existing.id)
             if existing:
                 with self.units.begin() as db:
                     return Added(Jobs(db).view(existing.id), created=False)
             job_id = new_job_id()
             key = f"captures/{job_id}.zip"
-            info = capture_info(path)
-            self.store.put(key, path)
-        return self._add(owner_id, job_id, key, sha, "upload", size_bytes=size, **info)
+            self.store.adopt(key, path)
+        return self._add(owner_id, job_id, key, sha, "upload", size_bytes=size, **contents.info)
 
     def samples(self, owner_id: str) -> list[Sample]:
         with self.units.begin() as db:
@@ -182,7 +196,7 @@ class JobService:
             raise TooMany(BUSY)
         job_id = new_job_id()
         key = f"captures/{job_id}.zip"
-        self.store.copy(sample.storage_key, key)
+        self.store.copy(sample.storage_key, key)  # a link: stored objects never change
         return self._add(
             owner_id,
             job_id,
@@ -205,16 +219,26 @@ class JobService:
 
     def _receive(self, stream: BinaryIO, path: Path) -> tuple[str, int]:
         """Write the upload to disk with its SHA-256 and size, stopping at the size limit."""
-        digest = hashlib.sha256()
-        size = 0
-        with path.open("wb") as out:
-            while chunk := stream.read(CHUNK_BYTES):
-                size += len(chunk)
-                if size > self.max_upload_bytes:
-                    raise TooLarge(TOO_LARGE)
-                digest.update(chunk)
-                out.write(chunk)
-        return digest.hexdigest(), size
+        try:
+            with path.open("wb") as out:
+                return sha256_stream(stream, copy_to=out, max_bytes=self.max_upload_bytes)
+        except SizeExceeded:
+            raise TooLarge(self.too_large) from None
+
+    def _queue_again(self, owner_id: str, job_id: str) -> Added:
+        """A job the service failed goes back to the queue, under the cap of active builds like
+        a new upload. When two requests send it again at once, the second finds it queued."""
+        with self.units.begin() as db:
+            Owners(db).lock(owner_id)
+            jobs = Jobs(db)
+            if jobs.active_count(owner_id) >= MAX_ACTIVE_JOBS:
+                raise TooMany(BUSY)
+            queued = jobs.queue_again(job_id, now())
+            view = jobs.view(job_id)
+        if not queued:
+            return Added(view, created=False)
+        self._queued(owner_id, job_id, "requeue")
+        return Added(view, created=True)
 
     def _add(
         self, owner_id: str, job_id: str, key: str, sha: str, source: str, **capture: Any
@@ -270,13 +294,15 @@ class JobService:
         JOBS_QUEUED.labels(source).inc()
 
 
-def _check_bundle(path: Path) -> None:
+def _check_bundle(path: Path) -> Contents:
     """A zip with every part the pipeline needs; Invalid names what is missing."""
     try:
-        missing = missing_parts(zip_names(path))
+        contents = read_bundle(path)
     except BundleError as exc:
         raise Invalid({"missing": [], "message": str(exc)}) from exc
+    missing = contents.missing
     if missing:
         raise Invalid(
             {"missing": missing, "message": f"The capture is missing: {', '.join(missing)}."}
         )
+    return contents

@@ -25,6 +25,12 @@ log = logging.getLogger("nvc.queue")
 
 QUEUE = "builds"
 PERSISTENT = pika.BasicProperties(delivery_mode=pika.DeliveryMode.Persistent)
+# A broker that does not answer, or blocks publishers (low memory or disk), must not hold an
+# upload or the worker for long: connecting, each socket operation and a blocked connection
+# give up after these.
+SOCKET_TIMEOUT_SEC = 5
+STACK_TIMEOUT_SEC = 5
+BLOCKED_TIMEOUT_SEC = 5
 
 
 class JobQueue(Protocol):
@@ -49,11 +55,20 @@ def _declare(channel: BlockingChannel) -> Any:
     return channel.queue_declare(QUEUE, durable=True)
 
 
+def connection_parameters(url: str) -> pika.URLParameters:
+    """The broker's address with the timeouts above."""
+    parameters = pika.URLParameters(url)
+    parameters.socket_timeout = SOCKET_TIMEOUT_SEC
+    parameters.stack_timeout = STACK_TIMEOUT_SEC
+    parameters.blocked_connection_timeout = BLOCKED_TIMEOUT_SEC
+    return parameters
+
+
 class RabbitQueue:
     """Publishing for the API and the CLI: one short connection per job they add."""
 
     def __init__(self, url: str) -> None:
-        self.parameters = pika.URLParameters(url)
+        self.parameters = connection_parameters(url)
 
     def publish(self, job_id: str) -> None:
         connection = pika.BlockingConnection(self.parameters)
@@ -70,7 +85,7 @@ class Consumer:
     """The worker's connection: one delivery at a time, heartbeats kept during a build."""
 
     def __init__(self, url: str) -> None:
-        self.parameters = pika.URLParameters(url)
+        self.parameters = connection_parameters(url)
 
     def __enter__(self) -> Consumer:
         self.connection = pika.BlockingConnection(self.parameters)

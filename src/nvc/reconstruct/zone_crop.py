@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 import trimesh
 
+from nvc.errors import NO_ZONE, CaptureError
 from nvc.reconstruct.visuals import set_vertex_colors
 
 
@@ -50,8 +51,10 @@ def estimate_zone_center(
     return np.median(np.asarray(aims), axis=0)
 
 
-class ZoneCropError(RuntimeError):
+class ZoneCropError(CaptureError, RuntimeError):
     """The reconstruction does not contain the map zone."""
+
+    code = NO_ZONE
 
 
 def clip_mesh_to_zone(

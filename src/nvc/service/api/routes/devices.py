@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, Request
 
 from nvc.service import schemas
 from nvc.service.api.context import OPEN, TOO_MANY, AppContext, client_ip, context
-from nvc.service.domain import access
 
 router = APIRouter(tags=["Devices"])
 
@@ -19,6 +18,4 @@ def register_device(request: Request, ctx: AppContext = Depends(context)) -> sch
     be shown again. 10 registrations an hour per address.
     """
     ctx.throttle("devices", client_ip(request))
-    with ctx.units.begin() as db:
-        _, key = access.create_device(db)
-    return schemas.DeviceKey(device_key=key)
+    return schemas.DeviceKey(device_key=ctx.access.register_device())

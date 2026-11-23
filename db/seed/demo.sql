@@ -1,4 +1,4 @@
--- Demo data: four phones, 24 captures with one job each, links, sessions, erasure requests.
+-- Demo data: four phones, 25 captures with one job each, links, sessions, erasure requests.
 -- Covers every job status, every rejection reason and the edge cases of docs/database.md
 -- (budget limits, retention boundary, stale and requeued jobs, used and expired links).
 -- Loaded by `nvc-service seed-demo` as the application role, so it also shows that the
@@ -58,7 +58,8 @@ BEGIN
             (21, 1, 'running',       NULL,            '3 minutes',   '0 days',        16.00,  77),
             (22, 2, 'stale',         NULL,            '2 hours',     '0 days',        18.00,  86),  -- worker stopped mid-build
             (23, 3, 'queued',        NULL,            '1 minute',    '0 days',        20.00,  96),
-            (24, 4, 'queued',        NULL,            '30 seconds',  '0 days',        12.00,  58)
+            (24, 4, 'queued',        NULL,            '30 seconds',  '0 days',        12.00,  58),
+            (25, 1, 'fail',          'bad_metadata',  '5 days',      '5 days',        16.40,  79)
         ) AS p (n, phone, outcome, reason, age, opened, duration, depth)
     LOOP
         job := 'job_dddd' || lpad(to_hex(plan.n), 8, '0');

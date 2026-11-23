@@ -24,13 +24,11 @@ from nvc.service.api.context import (
 )
 from nvc.service.domain import pairing
 from nvc.service.domain.access import Caller
-from nvc.service.domain.errors import NotFound
 
 router = APIRouter()
 
 SIGN_IN: list[str | Enum] = ["Sign-in"]
 COMPUTERS: list[str | Enum] = ["Computers"]
-NO_COMPUTER = "This computer is not connected."
 # What the phone sends: the QR code text or the typed code.
 KEY_PROBLEMS = {
     400: problem(
@@ -57,10 +55,7 @@ def start_pairing(
     """
     ctx.throttle("pairings", client_ip(request))
     settings = ctx.settings
-    with ctx.units.begin() as db:
-        created = pairing.start(
-            db, pairing.describe_browser(user_agent or ""), settings.pairing_ttl_sec
-        )
+    created = ctx.pairing.start(user_agent or "")
     response.set_cookie(
         PAIRING_COOKIE,
         created.browser_secret,
@@ -90,8 +85,7 @@ def claim_pairing(
     secret = request.cookies.get(PAIRING_COOKIE)
     if not secret:
         return schemas.PairingStatus(status="expired")
-    with ctx.units.begin() as db:
-        result = pairing.claim(db, secret, ctx.settings.session_ttl_sec)
+    result = ctx.pairing.claim(secret)
     if result in (pairing.PENDING, pairing.EXPIRED):
         return schemas.PairingStatus(status=cast(Literal["pending", "expired"], result))
     ctx.set_session(response, result)
@@ -109,8 +103,7 @@ def inspect_pairing(
 ) -> schemas.PairingRequest:
     """The phone app shows which computer asks before the user approves."""
     ctx.throttle("pairing-checks", who.owner_id)
-    with ctx.units.begin() as db:
-        row = pairing.waiting_for(db, key.qr, key.code)
+    row = ctx.pairing.waiting_for(key.qr, key.code)
     return schemas.PairingRequest(browser=row.browser, requested_at=row.created_at)
 
 
@@ -126,8 +119,7 @@ def approve_pairing(
 ) -> Response:
     """The user agreed on the phone: the computer behind this code gets this phone's maps."""
     ctx.throttle("pairing-checks", who.owner_id)
-    with ctx.units.begin() as db:
-        pairing.approve_waiting(db, key.qr, key.code, who.owner_id)
+    ctx.pairing.approve(key.qr, key.code, who.owner_id)
     return Response(status_code=204)
 
 
@@ -136,8 +128,6 @@ def list_computers(
     who: Caller = Depends(phone), ctx: AppContext = Depends(context)
 ) -> list[schemas.Computer]:
     """Computers signed in to this phone's maps, for Settings → Connected computers."""
-    with ctx.units.begin() as db:
-        rows = pairing.connected(db, who.owner_id)
     return [
         schemas.Computer(
             id=row.id,
@@ -145,7 +135,7 @@ def list_computers(
             connected_at=row.created_at,
             expires_at=row.expires_at,
         )
-        for row in rows
+        for row in ctx.pairing.computers(who.owner_id)
     ]
 
 
@@ -157,14 +147,12 @@ def list_computers(
     responses={
         **UNAUTHORIZED,
         **PHONE_ONLY_ERROR,
-        **not_found("No such computer for this phone", not_connected=NO_COMPUTER),
+        **not_found("No such computer for this phone", not_connected=pairing.NO_COMPUTER),
     },
 )
 def disconnect_computer(
     computer_id: int, who: Caller = Depends(phone), ctx: AppContext = Depends(context)
 ) -> Response:
     """Sign a computer out from the phone: its session ends at once."""
-    with ctx.units.begin() as db:
-        if not pairing.disconnect(db, who.owner_id, computer_id):
-            raise NotFound(NO_COMPUTER)
+    ctx.pairing.disconnect(who.owner_id, computer_id)
     return Response(status_code=204)

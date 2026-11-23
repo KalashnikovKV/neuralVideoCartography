@@ -10,16 +10,14 @@ from fastapi import Request, Response, Security
 from fastapi.security import APIKeyCookie, HTTPBearer
 
 from nvc.service import schemas
-from nvc.service.cache import DeviceKeys, JobLists
-from nvc.service.domain import access
-from nvc.service.domain.access import Caller
+from nvc.service.cache import JobLists
+from nvc.service.domain.access import AccessService, Caller
 from nvc.service.domain.errors import NotAllowed, NotSignedIn, TooMany
 from nvc.service.domain.jobs import BUSY, JobService
+from nvc.service.domain.pairing import PairingService
 from nvc.service.metrics import RATE_LIMITED
-from nvc.service.repositories import UnitsOfWork
 from nvc.service.security import Limiter, RateLimiter, SharedRateLimiter, client_key
 from nvc.service.settings import Settings
-from nvc.service.storage import LocalStore
 
 SESSION_COOKIE = "nvc_session"
 PAIRING_COOKIE = "nvc_pairing"
@@ -115,14 +113,16 @@ def rate_limits(client: redis.Redis | None = None) -> dict[str, Limiter]:
 
 @dataclass(frozen=True)
 class AppContext:
-    """Built once by ``create_app`` and kept in ``app.state``: the composition root's output."""
+    """Built once by ``create_app`` and kept in ``app.state``: the composition root's output.
+
+    Routes reach the database only through these services, each step one unit of work.
+    """
 
     settings: Settings
-    units: UnitsOfWork
-    store: LocalStore
+    access: AccessService
+    pairing: PairingService
     jobs: JobService
     limits: dict[str, Limiter]
-    device_keys: DeviceKeys
     lists: JobLists
 
     def throttle(self, bucket: str, key: str) -> None:
@@ -150,14 +150,9 @@ def client_ip(request: Request) -> str:
 
 
 def _identify(request: Request) -> Caller:
-    ctx = context(request)
-    with ctx.units.begin() as db:
-        who = access.identify(
-            db,
-            request.headers.get("authorization"),
-            request.cookies.get(SESSION_COOKIE),
-            ctx.device_keys,
-        )
+    who = context(request).access.identify(
+        request.headers.get("authorization"), request.cookies.get(SESSION_COOKIE)
+    )
     if who is None:
         raise NotSignedIn(NOT_SIGNED_IN)
     return who

@@ -56,29 +56,6 @@ class NoCache:
         return None
 
 
-class MemoryCache:
-    """A cache in this process, for tests and for one process that both reads and writes."""
-
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        self.clock = clock
-        self.items: dict[str, tuple[str, float]] = {}
-
-    def get_many(self, keys: list[str]) -> list[str | None]:
-        moment = self.clock()
-        found: list[str | None] = []
-        for key in keys:
-            item = self.items.get(key)
-            found.append(item[0] if item and item[1] > moment else None)
-        return found
-
-    def set(self, key: str, value: str, ttl_sec: int) -> None:
-        self.items[key] = (value, self.clock() + ttl_sec)
-
-    def bump(self, key: str, ttl_sec: int) -> None:
-        current = self.get_many([key])[0]
-        self.set(key, str(int(current or 0) + 1), ttl_sec)
-
-
 class RedisCache:
     def __init__(self, client: redis.Redis) -> None:
         self.client = client

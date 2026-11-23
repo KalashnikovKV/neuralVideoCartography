@@ -290,7 +290,7 @@ def test_demo_data_covers_every_status_and_reason(database_url: str) -> None:
             text("SELECT code FROM failure_reasons EXCEPT SELECT failure_code FROM jobs")
         ).scalars()
         unused = set(reasons)
-        assert conn.execute(text("SELECT count(*) FROM captures")).scalar_one() == 24
+        assert conn.execute(text("SELECT count(*) FROM captures")).scalar_one() == 25
         assert conn.execute(text("SELECT count(*) FROM erasure_requests")).scalar_one() == 3
     assert sorted(statuses) == sorted(db.JOB_STATUSES)
     # The service_error job of the demo is also requeued; every reason appears at least once.
@@ -322,4 +322,4 @@ def test_migrations_go_down_and_up_again(postgres) -> None:  # noqa: ANN001
     downgrade(url, "base")
     upgrade(url)
     with engine_for(url).connect() as conn:
-        assert conn.execute(text("SELECT count(*) FROM failure_reasons")).scalar_one() == 9
+        assert conn.execute(text("SELECT count(*) FROM failure_reasons")).scalar_one() == 10

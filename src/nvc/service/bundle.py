@@ -110,11 +110,26 @@ def _checked_entries(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
     return entries
 
 
-def zip_names(path: Path) -> list[str]:
-    """Entry names of a bundle within the size limits; BundleError for anything else."""
+@dataclass(frozen=True)
+class Contents:
+    """What a bundle holds, from one read of its central directory."""
+
+    names: list[str]
+    # What the database keeps about the capture: video length and size, depth files.
+    info: dict[str, float | int | None]
+
+    @property
+    def missing(self) -> list[str]:
+        return missing_parts(self.names)
+
+
+def read_bundle(path: Path) -> Contents:
+    """Entry names of a bundle within the size limits and what the database keeps about it;
+    BundleError for anything that is not such a bundle."""
     try:
         with _open(path) as archive:
-            return [info.filename for info in _checked_entries(archive)]
+            entries = _checked_entries(archive)
+            return Contents([info.filename for info in entries], _capture_info(archive, entries))
     except zipfile.BadZipFile as exc:
         raise BundleError("This file is not a zip archive.") from exc
 
@@ -143,21 +158,23 @@ def _positive(value: object, limit: float) -> float | None:
     return float(value) if 0 < value < limit else None
 
 
-def capture_info(path: Path) -> dict[str, float | int | None]:
-    """What the database keeps about a bundle: video length and size, number of depth files.
+def _capture_info(
+    archive: zipfile.ZipFile, entries: list[zipfile.ZipInfo]
+) -> dict[str, float | int | None]:
+    """Video length and size, number of depth files.
 
-    Read from ``metadata.json`` inside the zip; a value the bundle does not state is None.
+    Read from ``metadata.json`` inside the zip; a value the bundle does not state, or a
+    metadata file that cannot be read, is None.
     """
-    with _open(path) as archive:
-        names = [info.filename for info in _checked_entries(archive) if not info.is_dir()]
-        base = _base(names)
-        try:
-            entry = archive.getinfo(f"{base}metadata.json")
-            # A few KB from the phone; a huge file is not read into memory.
-            raw = archive.read(entry) if entry.file_size <= MAX_METADATA_BYTES else b"{}"
-            metadata = json.loads(raw)
-        except (KeyError, ValueError):
-            metadata = {}
+    names = [info.filename for info in entries if not info.is_dir()]
+    base = _base(names)
+    try:
+        entry = archive.getinfo(f"{base}metadata.json")
+        # A few KB from the phone; a huge file is not read into memory.
+        raw = archive.read(entry) if entry.file_size <= MAX_METADATA_BYTES else b"{}"
+        metadata = json.loads(raw)
+    except (KeyError, ValueError, zipfile.BadZipFile):
+        metadata = {}
     if not isinstance(metadata, dict):
         metadata = {}
     depth = [

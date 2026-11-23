@@ -18,9 +18,17 @@ pytest.importorskip("fastapi")
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from helpers import MemoryCache, next_queued  # noqa: E402
 from prometheus_client import REGISTRY  # noqa: E402
 from sqlalchemy import select, update  # noqa: E402
-from test_service import bundle_bytes, device, fake_package, upload  # noqa: E402
+from test_service import (  # noqa: E402
+    QUALITY_OK,
+    backdate_start,
+    bundle_bytes,
+    device,
+    fake_package,
+    upload,
+)
 
 from nvc.service import bundle, cache, schemas, worker  # noqa: E402
 from nvc.service.api.routes.jobs import JOB_LIST  # noqa: E402
@@ -28,13 +36,12 @@ from nvc.service.cache import (  # noqa: E402
     CacheDown,
     DeviceKeys,
     JobLists,
-    MemoryCache,
     NoCache,
     RedisCache,
     redis_client,
 )
 from nvc.service.db import connect, jobs  # noqa: E402
-from nvc.service.domain import access  # noqa: E402
+from nvc.service.domain import access, builds  # noqa: E402
 from nvc.service.settings import Settings  # noqa: E402
 from nvc.service.storage import LocalStore  # noqa: E402
 
@@ -77,26 +84,23 @@ def wire(app_client: TestClient, *, cache_: Any = None, queue: Any = None) -> Jo
     ctx = app_client.app.state.context  # type: ignore[attr-defined]
     lists = JobLists(cache_ if cache_ is not None else NoCache())
     ctx.jobs.lists = lists
+    ctx.access.device_keys = DeviceKeys(cache_ if cache_ is not None else NoCache())
     if queue is not None:
         ctx.jobs.queue = queue
-    app_client.app.state.context = dataclasses.replace(  # type: ignore[attr-defined]
-        ctx, lists=lists, device_keys=DeviceKeys(cache_ if cache_ is not None else NoCache())
-    )
+    app_client.app.state.context = dataclasses.replace(ctx, lists=lists)  # type: ignore[attr-defined]
     return lists
 
 
-def build_ok(_: bundle.BundleFiles, out: Path) -> worker.BuildOutcome:
+def build_ok(_: bundle.BundleFiles, out: Path) -> builds.BuildOutcome:
     fake_package(out)
-    return worker.BuildOutcome()
+    return builds.BuildOutcome()
 
 
 @pytest.fixture()
 def quality_passes(monkeypatch: pytest.MonkeyPatch) -> None:
     import nvc.quality
-    from nvc.quality import CriterionResult, QualityReport
 
-    checked = QualityReport(results=(CriterionResult("Q2", True, True, "12 triangles"),))
-    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: checked)
+    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: QUALITY_OK)
 
 
 # --- The build queue ----------------------------------------------------------------------
@@ -124,7 +128,7 @@ def test_a_broker_failure_does_not_fail_the_upload(client: TestClient, settings:
     assert answer.status_code == 201 and answer.json()["status"] == "queued"
     assert metric("nvc_queue_publish_errors_total") == before + 1
     # The job waits in the database; the worker publishes it again (see _recover).
-    assert worker.next_queued(connect(settings.database_url)) == answer.json()["id"]
+    assert next_queued(connect(settings.database_url)) == answer.json()["id"]
 
 
 def test_worker_skips_a_message_with_nothing_to_build(
@@ -151,18 +155,23 @@ def test_a_job_given_back_by_the_broker_is_built_again_then_given_up(
     # A worker died while building: the job is still running, the broker gives it again.
     assert worker.claim(engine, first)
     assert not worker.claim(engine, first)  # not given back: someone builds it
+    # Given back while its build may still be alive: left to that build.
+    assert worker.handle(engine, store, first, build_ok, redelivered=True) is None
+    backdate_start(engine, first)  # the worker died long ago
     assert worker.handle(engine, store, first, build_ok, redelivered=True) == "success"
 
     # A job that killed two workers fails instead of being tried forever.
     assert worker.claim(engine, second)
+    backdate_start(engine, second)
     assert worker.claim(engine, second, redelivered=True)
+    backdate_start(engine, second)
     assert worker.handle(engine, store, second, build_ok, redelivered=True) is None
     with engine.begin() as conn:
         row = conn.execute(select(jobs).where(jobs.c.id == second)).one()
     assert (row.status, row.failure_code, row.detail) == (
         "fail",
         "service_error",
-        worker.ABANDONED,
+        builds.ABANDONED,
     )
 
 
@@ -177,7 +186,8 @@ def test_worker_counts_builds_by_outcome(
     no_poses = metric("nvc_builds_total", status="fail", reason="no_poses")
 
     worker.handle(engine, store, ok, build_ok)
-    worker.handle(engine, store, bad, lambda *_: worker.BuildOutcome("PosesRequiredError", "x"))
+    rejected = builds.BuildOutcome("PosesRequiredError", "x", code="no_poses")
+    worker.handle(engine, store, bad, lambda *_: rejected)
 
     assert metric("nvc_builds_total", status="success", reason="none") == successes + 1
     assert metric("nvc_builds_total", status="fail", reason="no_poses") == no_poses + 1

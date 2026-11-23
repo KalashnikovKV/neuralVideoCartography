@@ -297,10 +297,10 @@ reviewer; the workspace is removed after 7 days.
 ## 10. Test data
 
 - **Reference data** — [`db/seed/reference.sql`](../db/seed/reference.sql): 4 job statuses,
-  9 rejection reasons with the texts users see, 7 quality checks with their thresholds,
+  10 rejection reasons with the texts users see, 7 quality checks with their thresholds,
   8 file kinds. Loaded by every `nvc-service migrate`; repeatable.
 - **Demo data** — [`db/seed/demo.sql`](../db/seed/demo.sql), `nvc-service seed-demo`:
-  4 phones and 24 captures with one job each, links, sessions and erasure requests.
+  4 phones and 25 captures with one job each, links, sessions and erasure requests.
   It runs as the application role and can be loaded again. Edge cases it covers:
   - every status and every rejection reason;
   - a package exactly at every budget (50 000 triangles, 25% collision, 25 MB, 8 MB) and one

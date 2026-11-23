@@ -8,11 +8,9 @@ from pathlib import Path
 from typing import Any
 
 from nvc._version import __version__
+from nvc.errors import CaptureError
 from nvc.pipeline import build_map
 from nvc.quality import evaluate_package
-from nvc.reconstruct.pipeline import ReconstructionError
-from nvc.reconstruct.poses import PosesRequiredError, PoseValidationError
-from nvc.reconstruct.zone_crop import ZoneCropError
 from nvc.types.config import PipelineConfig
 from nvc.types.report import ReportStatus
 
@@ -118,7 +116,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    except (PosesRequiredError, PoseValidationError, ZoneCropError, ReconstructionError) as exc:
+    except CaptureError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

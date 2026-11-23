@@ -12,14 +12,17 @@ pytest.importorskip("fastapi")
 import logging  # noqa: E402
 
 from fastapi.testclient import TestClient  # noqa: E402
+from helpers import next_queued  # noqa: E402
 from sqlalchemy import select, text, update  # noqa: E402
+from sqlalchemy.engine import Engine  # noqa: E402
 
+from nvc.quality import CriterionResult, QualityReport  # noqa: E402
 from nvc.service import bundle, worker  # noqa: E402
 from nvc.service.api import SESSION_COOKIE  # noqa: E402
 from nvc.service.bundle import missing_parts  # noqa: E402
 from nvc.service.cli import main  # noqa: E402
 from nvc.service.db import connect, jobs, links, now  # noqa: E402
-from nvc.service.domain import access  # noqa: E402
+from nvc.service.domain import access, builds  # noqa: E402
 from nvc.service.logs import JsonFormatter, job_context, redact_link_token  # noqa: E402
 from nvc.service.repositories import units_of_work  # noqa: E402
 from nvc.service.settings import Settings  # noqa: E402
@@ -93,7 +96,7 @@ def test_capture_info_keeps_only_values_the_table_accepts(tmp_path: Path) -> Non
             archive.writestr("capture/depth/index.json", "{}")
             for index in range(depth_files):
                 archive.writestr(f"capture/depth/{index:06d}.depth", b"x")
-        return bundle.capture_info(path)
+        return bundle.read_bundle(path).info
 
     good = {"duration_sec": 18.456, "video_width": 1920, "video_height": 1440}
     assert info(good) == {
@@ -138,8 +141,8 @@ def test_same_capture_after_a_failure_is_built_again(
     phone = device(client)
     job_id = upload(client, bundle_bytes(), phone).json()["id"]
 
-    def crash(*_: object) -> worker.BuildOutcome:
-        return worker.BuildOutcome("crash", "build process exited without an outcome")
+    def crash(*_: object) -> builds.BuildOutcome:
+        return builds.BuildOutcome("crash", "build process exited with code -9 without an outcome")
 
     assert run_queued(settings, crash) == "fail"
 
@@ -148,7 +151,7 @@ def test_same_capture_after_a_failure_is_built_again(
     assert again.json()["id"] == job_id
     assert again.json()["status"] == "queued" and again.json()["reason"] is None
     engine = connect(settings.database_url)
-    assert worker.next_queued(engine) == job_id
+    assert next_queued(engine) == job_id
     assert worker.claim(engine, job_id)
 
 
@@ -365,13 +368,31 @@ def fake_package(out: Path) -> None:
     (out / "report.json").write_text(json.dumps({"status": "success", "coverage": 0.9}))
 
 
+# What the quality checks report for the package of fake_package: two boxes of 12 triangles.
+QUALITY_OK = QualityReport(
+    results=(CriterionResult("Q2", True, True, "12 triangles"),),
+    visual_faces=12,
+    collision_faces=12,
+)
+
+
+def backdate_start(engine: Engine, job_id: str, hours: int = 1) -> None:
+    """The job was taken by a worker that died long ago."""
+    with engine.begin() as conn:
+        conn.execute(
+            update(jobs)
+            .where(jobs.c.id == job_id)
+            .values(started_at=now() - timedelta(hours=hours))
+        )
+
+
 def run_queued(settings: Settings, builder) -> str:  # noqa: ANN001
     engine = connect(settings.database_url)
     store = LocalStore(settings.storage_dir / "objects")
-    job_id = worker.next_queued(engine)
+    job_id = next_queued(engine)
     assert job_id is not None
     assert worker.claim(engine, job_id)
-    return worker.run_job(engine, store, job_id, builder)
+    return worker.run_job(engine, store, job_id, builder).status
 
 
 def test_worker_success_serves_package(
@@ -380,17 +401,15 @@ def test_worker_success_serves_package(
     phone = device(client)
     job_id = upload(client, bundle_bytes(), phone).json()["id"]
 
-    def builder(_: bundle.BundleFiles, out: Path) -> worker.BuildOutcome:
+    def builder(_: bundle.BundleFiles, out: Path) -> builds.BuildOutcome:
         fake_package(out)
-        return worker.BuildOutcome()
+        return builds.BuildOutcome()
 
     import nvc.quality
-    from nvc.quality import CriterionResult, QualityReport
 
-    checked = QualityReport(results=(CriterionResult("Q2", True, True, "12 triangles"),))
-    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: checked)
+    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: QUALITY_OK)
     assert run_queued(settings, builder) == "success"
-    assert worker.next_queued(connect(settings.database_url)) is None
+    assert next_queued(connect(settings.database_url)) is None
 
     browser(client, phone)
     job = client.get(f"/api/jobs/{job_id}").json()
@@ -407,8 +426,10 @@ def test_worker_fail_has_reason_and_no_package(client: TestClient, settings: Set
     phone = device(client)
     job_id = upload(client, bundle_bytes(), phone).json()["id"]
 
-    def builder(*_: object) -> worker.BuildOutcome:
-        return worker.BuildOutcome("PoseValidationError", "pose timestamps do not cover the video")
+    def builder(*_: object) -> builds.BuildOutcome:
+        return builds.BuildOutcome(
+            "PoseValidationError", "pose timestamps do not cover the video", code="bad_poses"
+        )
 
     assert run_queued(settings, builder) == "fail"
     browser(client, phone)
@@ -422,7 +443,7 @@ def test_worker_fail_has_reason_and_no_package(client: TestClient, settings: Set
 def test_worker_timeout_fails_with_reason(client: TestClient, settings: Settings) -> None:
     phone = device(client)
     job_id = upload(client, bundle_bytes(), phone).json()["id"]
-    assert run_queued(settings, lambda *_: worker.BuildOutcome("timeout", "killed")) == "fail"
+    assert run_queued(settings, lambda *_: builds.BuildOutcome("timeout", "killed")) == "fail"
     browser(client, phone)
     reason = client.get(f"/api/jobs/{job_id}").json()["reason"]
     assert reason.startswith("The build took too long")
@@ -443,7 +464,7 @@ def test_stale_job_is_retried_once_then_failed(client: TestClient, settings: Set
     assert worker.requeue_stale(engine, older_than_sec=60) == 0
     with engine.begin() as conn:
         row = conn.execute(jobs.select().where(jobs.c.id == job_id)).one()
-    assert row.status == "fail" and row.attempts == worker.MAX_ATTEMPTS
+    assert row.status == "fail" and row.attempts == builds.MAX_ATTEMPTS
 
 
 def test_build_job_child_reports_the_exception_class(tmp_path: Path) -> None:
@@ -629,13 +650,13 @@ def test_huge_zip_directory_is_refused_before_zipfile_reads_it(
 ) -> None:
     path = tmp_path / "capture.zip"
     path.write_bytes(bundle_bytes())
-    assert bundle.zip_names(path)  # within the bounds
+    assert bundle.read_bundle(path)  # within the bounds
 
     monkeypatch.setattr(bundle, "MAX_RAW_ENTRIES", 3)
     opened: list[Path] = []
     monkeypatch.setattr(bundle.zipfile, "ZipFile", lambda *args, **kw: opened.append(args[0]))
     with pytest.raises(bundle.BundleError, match="more than 5000 files"):
-        bundle.zip_names(path)
+        bundle.read_bundle(path)
     assert opened == []
 
 
@@ -650,14 +671,14 @@ def test_zip64_directory_counts_are_read_from_the_zip64_record(tmp_path: Path) -
     path.write_bytes(zip64_record + locator + end)
 
     with pytest.raises(bundle.BundleError, match="more than 5000 files"):
-        bundle.zip_names(path)
+        bundle.read_bundle(path)
 
 
 def test_a_file_that_is_not_a_zip_is_still_named_so(tmp_path: Path) -> None:
     path = tmp_path / "notes.zip"
     path.write_bytes(b"plain text")
     with pytest.raises(bundle.BundleError, match="not a zip archive"):
-        bundle.zip_names(path)
+        bundle.read_bundle(path)
 
 
 def test_rate_limiter_forgets_idle_keys(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -722,14 +743,13 @@ def test_package_files_go_when_the_job_cannot_be_recorded(
 ) -> None:
     job_id = upload(client, bundle_bytes(), device(client)).json()["id"]
 
-    def builder(_: bundle.BundleFiles, out: Path) -> worker.BuildOutcome:
+    def builder(_: bundle.BundleFiles, out: Path) -> builds.BuildOutcome:
         fake_package(out)
-        return worker.BuildOutcome()
+        return builds.BuildOutcome()
 
     import nvc.quality
-    from nvc.quality import QualityReport
 
-    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: QualityReport(results=()))
+    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: QUALITY_OK)
 
     def erased_meanwhile(*_: object, **__: object) -> None:
         raise RuntimeError("the job row is gone")

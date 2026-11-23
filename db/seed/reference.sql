@@ -13,6 +13,7 @@ ON CONFLICT (code) DO UPDATE SET title = EXCLUDED.title, is_final = EXCLUDED.is_
 INSERT INTO failure_reasons (code, message, fault) VALUES
     ('no_poses',       'The capture has no camera poses. Scan the place again.',                                'capture'),
     ('bad_poses',      'The camera poses are damaged or do not match the video. Scan the place again.',         'capture'),
+    ('bad_metadata',   'The capture details from the phone are damaged. Scan the place again.',                  'capture'),
     ('bad_depth',      'The LiDAR depth frames are damaged or do not match the video. Scan the place again.',   'capture'),
     ('no_zone',        'The 80 × 80 cm zone was not found. Walk a full circle around the zone and scan again.', 'capture'),
     ('no_surface',     'The surface could not be rebuilt. Scan the place again, moving more slowly.',           'capture'),

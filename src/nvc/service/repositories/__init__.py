@@ -7,6 +7,8 @@ upload never holds a transaction open.
 
 from __future__ import annotations
 
+from functools import cache
+
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -25,8 +27,10 @@ def ping(db: Session) -> None:
     db.execute(text("SELECT 1"))
 
 
+@cache
 def units_of_work(engine: Engine) -> UnitsOfWork:
-    """Sessions on the engine; objects stay readable after the commit that ends their unit."""
+    """Sessions on the engine, made once per engine (engines live as long as the process, see
+    ``db.connect``); objects stay readable after the commit that ends their unit."""
     return sessionmaker(engine, expire_on_commit=False)
 
 

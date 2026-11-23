@@ -6,9 +6,13 @@ from pathlib import Path
 
 import numpy as np
 
+from nvc.errors import BAD_DEPTH, CaptureError
 
-class DepthBundleError(ValueError):
+
+class DepthBundleError(CaptureError, ValueError):
     """Raised when depth/index.json exists but cannot be used."""
+
+    code = BAD_DEPTH
 
 
 @dataclass(frozen=True)

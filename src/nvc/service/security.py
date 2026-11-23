@@ -22,7 +22,6 @@ UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 # Every write but the capture upload is a small JSON object; 64 KB is far above any of them.
 MAX_JSON_BODY_BYTES = 64 * 1024
-UPLOAD_TOO_LARGE = "The capture file is larger than 400 MB."
 BODY_TOO_LARGE = "The request is too large."
 
 # The SPA: Rapier instantiates its embedded wasm, GLTFLoader may create blob: URLs.
@@ -76,6 +75,7 @@ class GuardMiddleware:
         allowed_origin: str,
         upload_path: str,
         max_upload_bytes: int,
+        upload_too_large: str,
         session_cookie: str,
         max_body_bytes: int = MAX_JSON_BODY_BYTES,
     ) -> None:
@@ -83,6 +83,7 @@ class GuardMiddleware:
         self.allowed_origin = allowed_origin
         self.upload_path = upload_path
         self.max_upload_bytes = max_upload_bytes
+        self.upload_too_large = upload_too_large
         self.session_cookie = session_cookie
         self.max_body_bytes = max_body_bytes
 
@@ -103,7 +104,7 @@ class GuardMiddleware:
             await _reject(send, 401, "Sign in to add a capture.")
             return
         limit, too_large = (
-            (self.max_upload_bytes, UPLOAD_TOO_LARGE)
+            (self.max_upload_bytes, self.upload_too_large)
             if upload
             else (self.max_body_bytes, BODY_TOO_LARGE)
         )

@@ -1,4 +1,3 @@
-import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
@@ -6,6 +5,7 @@ from pathlib import Path
 import trimesh
 
 from nvc._version import __version__
+from nvc.checksum import sha256_file
 from nvc.constants import CENTERED_CENTROID_TOLERANCE_M
 from nvc.simplify.mesh import SimplifyResult
 from nvc.types.artifact import MapArtifact
@@ -130,7 +130,7 @@ def _build_manifest(
     centered: bool,
     capture_offset_m: tuple[float, float, float] | None = None,
 ) -> dict:
-    checksums = {path.name: _sha256(path) for path in files if path.exists()}
+    checksums = {path.name: sha256_file(path) for path in files if path.exists()}
     manifest = {
         "schema_version": "1.0.0",
         "pipeline_version": __version__,
@@ -155,11 +155,3 @@ def _build_manifest(
         # Capture (ARKit world) coordinates + this offset = map coordinates.
         manifest["capture_to_map_offset_m"] = [float(value) for value in capture_offset_m]
     return manifest
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as file:
-        for chunk in iter(lambda: file.read(8192), b""):
-            digest.update(chunk)
-    return digest.hexdigest()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Path, Query, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import TypeAdapter
 
 from nvc.service import schemas
@@ -207,4 +208,4 @@ def job_file(
     life of the job: they never change once it succeeded.
     """
     found = ctx.jobs.file(who.owner_id, job_id, name)
-    return ctx.store.response(found.storage_key, found.media_type, found.download_name)
+    return FileResponse(found.path, media_type=found.media_type, filename=found.download_name)

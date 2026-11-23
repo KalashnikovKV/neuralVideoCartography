@@ -7,13 +7,13 @@ are handled here.
 from __future__ import annotations
 
 import argparse
-import hashlib
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from sqlalchemy.exc import DBAPIError
 
-from nvc.service.bundle import capture_info, missing_parts, zip_names
+from nvc.checksum import sha256_file
+from nvc.service.bundle import read_bundle
 from nvc.service.cache import JobLists, cache_for
 from nvc.service.db import connect, new_job_id, now
 from nvc.service.domain import access
@@ -84,14 +84,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "openapi":
-        import json
-        from dataclasses import replace
+        from nvc.service.apidoc import document, spec_text
 
-        from nvc.service.api import create_app
-
-        # The engine is created but never connects: no database is needed for the schema.
-        app = create_app(replace(settings, database_url="postgresql://openapi@localhost/none"))
-        print(json.dumps(app.openapi(), ensure_ascii=False, indent=2))
+        print(spec_text(document()), end="")
         return 0
 
     if args.command == "api-docs":
@@ -174,31 +169,36 @@ def main(argv: list[str] | None = None) -> int:
 
     store = LocalStore(settings.storage_dir / "objects")
     if args.command == "add-reference":
-        missing = missing_parts(zip_names(args.bundle))
-        if missing:
-            parser.error(f"bundle lacks: {', '.join(missing)}")
-        sha = hashlib.sha256(args.bundle.read_bytes()).hexdigest()
-        job_id = new_job_id()
-        key = f"captures/{job_id}.zip"
+        contents = read_bundle(args.bundle)
+        if contents.missing:
+            parser.error(f"bundle lacks: {', '.join(contents.missing)}")
+        sha = sha256_file(args.bundle)
         with units.begin() as db:
             owner_id = access.reference_owner(db)
-            jobs = Jobs(db)
-            if jobs.has_capture(owner_id, sha):
+            if Jobs(db).has_capture(owner_id, sha):
                 parser.error("this capture is already a reference job")
-            store.put(key, args.bundle)
-            moment = now()
-            jobs.add(
-                job_id,
-                moment,
-                owner_id=owner_id,
-                sha256=sha,
-                label=args.label,
-                note=args.note,
-                size_bytes=args.bundle.stat().st_size,
-                storage_key=key,
-                uploaded_at=moment,
-                **capture_info(args.bundle),
-            )
+        job_id = new_job_id()
+        key = f"captures/{job_id}.zip"
+        # Copied with no transaction open; the row that points at the copy comes after it.
+        store.put(key, args.bundle)
+        moment = now()
+        try:
+            with units.begin() as db:
+                Jobs(db).add(
+                    job_id,
+                    moment,
+                    owner_id=owner_id,
+                    sha256=sha,
+                    label=args.label,
+                    note=args.note,
+                    size_bytes=args.bundle.stat().st_size,
+                    storage_key=key,
+                    uploaded_at=moment,
+                    **contents.info,
+                )
+        except Exception:
+            store.delete_prefix(key)
+            raise
         job_queue(settings.rabbitmq_url).publish(job_id)
         print(job_id)
         return 0

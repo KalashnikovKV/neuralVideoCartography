@@ -1,17 +1,24 @@
 from __future__ import annotations
 
+import os
 import shutil
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
-from starlette.responses import FileResponse, Response
+# Files on their way into the store: inside its root, so they reach their key with a rename.
+INCOMING = ".incoming"
 
 
 class LocalStore:
     """Object storage on a local directory (a Docker volume in compose).
 
-    Keys look like ``captures/<job>.zip`` or ``packages/<job>/map.glb``. A hosted
-    store (Supabase Storage) keeps the same methods and answers ``response`` with a
-    short-lived signed URL instead of streaming the file.
+    Keys look like ``captures/<job>.zip`` or ``packages/<job>/map.glb``. An object appears under
+    its key whole or not at all: it is written beside the keys first and then renamed into
+    place, so a crash never leaves a truncated object. Stored objects never change; a new
+    version of a key is a new file renamed over it. A hosted store (Supabase Storage) keeps the
+    same methods and hands out a short-lived signed URL instead of a local path.
     """
 
     def __init__(self, root: Path) -> None:
@@ -24,17 +31,46 @@ class LocalStore:
             raise ValueError(f"storage key escapes the store: {key}")
         return path
 
-    def put(self, key: str, source: Path) -> None:
+    def path(self, key: str) -> Path:
+        """Where the object of ``key`` is, to read it in place (never to change it)."""
+        return self._path(key)
+
+    @contextmanager
+    def incoming(self) -> Iterator[Path]:
+        """A path to write a new object to, on the store's volume; ``adopt`` moves it under its
+        key with a rename. The file is removed if it was not adopted."""
+        folder = self.root / INCOMING
+        folder.mkdir(exist_ok=True)
+        path = folder / uuid.uuid4().hex
+        try:
+            yield path
+        finally:
+            path.unlink(missing_ok=True)
+
+    def adopt(self, key: str, path: Path) -> None:
+        """Move a file written to an ``incoming`` path under ``key``, atomically."""
         target = self._path(key)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        os.replace(path, target)
+
+    def put(self, key: str, source: Path) -> None:
+        """Copy a file from outside the store under ``key``, atomically."""
+        with self.incoming() as path:
+            shutil.copyfile(source, path)
+            self.adopt(key, path)
 
     def copy(self, source_key: str, target_key: str) -> None:
-        """Copy an object inside the store, e.g. a sample capture into a reviewer's workspace."""
-        self.put(target_key, self._path(source_key))
+        """An object under a second key, e.g. a sample capture in a reviewer's workspace.
 
-    def fetch(self, key: str, destination: Path) -> None:
-        shutil.copyfile(self._path(key), destination)
+        Objects never change, so the second key is a hard link to the same file; a copy only
+        where the volume does not support links.
+        """
+        source, target = self._path(source_key), self._path(target_key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(source, target)
+        except OSError:
+            self.put(target_key, source)
 
     def delete_prefix(self, prefix: str) -> None:
         path = self._path(prefix)
@@ -42,6 +78,3 @@ class LocalStore:
             shutil.rmtree(path)
         elif path.is_file():
             path.unlink()
-
-    def response(self, key: str, media_type: str, download_name: str | None = None) -> Response:
-        return FileResponse(self._path(key), media_type=media_type, filename=download_name)

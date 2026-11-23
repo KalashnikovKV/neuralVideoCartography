@@ -3,6 +3,9 @@
 There are no accounts. A phone registers once and keeps an opaque device key; a browser gets a
 session from pairing with the phone, from a one-time link of the service team, or from the
 reusable test link, which opens a fresh reviewer workspace. Every secret is kept as a SHA-256.
+
+The functions work inside a unit of work the caller opened (the CLI and the tests use them so);
+``AccessService`` gives the API each step as one unit of work of its own.
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ from nvc.service.db import (
     now,
     token_hash,
 )
-from nvc.service.repositories import BrowserSessions, Links, Owners
+from nvc.service.repositories import BrowserSessions, Links, Owners, UnitsOfWork, ping
 
 if TYPE_CHECKING:
     from nvc.service.cache import DeviceKeys
@@ -170,3 +173,54 @@ def open_reviewer_workspace(
         browser=browser[:80],
     )
     return session
+
+
+@dataclass(frozen=True)
+class ReviewerVisit:
+    """What opening the reviewer link led to: the browser was signed in already (its session
+    stays), or the session of a fresh workspace, or None when the link no longer works."""
+
+    signed_in: bool
+    session: str | None = None
+
+
+class AccessService:
+    """Who is calling and how a browser signs in; each step is one unit of work."""
+
+    def __init__(self, units: UnitsOfWork, device_keys: DeviceKeys, session_ttl_sec: int) -> None:
+        self.units = units
+        self.device_keys = device_keys
+        self.session_ttl_sec = session_ttl_sec
+
+    def identify(self, authorization: str | None, session: str | None) -> Caller | None:
+        with self.units.begin() as db:
+            return identify(db, authorization, session, self.device_keys)
+
+    def register_device(self) -> str:
+        """A new phone; its device key, shown once."""
+        with self.units.begin() as db:
+            return create_device(db)[1]
+
+    def redeem(self, token: str) -> str | None:
+        """A session for a one-time link, or None when the link is spent or expired."""
+        with self.units.begin() as db:
+            return open_link(db, token, LINK_ONCE, self.session_ttl_sec)
+
+    def visit_reviewer_link(
+        self, token: str, current_session: str | None, browser: str
+    ) -> ReviewerVisit:
+        """A browser that is signed in keeps its session; any other gets a fresh workspace."""
+        with self.units.begin() as db:
+            if current_session and session_owner(db, current_session):
+                return ReviewerVisit(signed_in=True)
+            session = open_reviewer_workspace(db, token, self.session_ttl_sec, browser)
+        return ReviewerVisit(signed_in=False, session=session)
+
+    def sign_out(self, session: str) -> None:
+        with self.units.begin() as db:
+            end_session(db, session)
+
+    def ping(self) -> None:
+        """One round trip to the database, for the health check."""
+        with self.units() as db:
+            ping(db)

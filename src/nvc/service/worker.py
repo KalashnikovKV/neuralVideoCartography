@@ -3,19 +3,20 @@
 The ``jobs`` table decides what is built: a job is claimed with a conditional update, so a
 message delivered twice or for a job that is no longer queued is skipped. The message is
 acknowledged once the outcome is recorded; a worker that dies mid-build leaves it to the
-broker, which gives it to the next worker (``redelivered``).
+broker, which gives it to the next worker (``redelivered``). That worker takes a job still
+marked running only once it has run longer than ``stale_job_sec``: a build that is alive is
+never started a second time beside it.
 
-A rejected capture ends as ``fail`` with a reason code (``failure_reasons`` holds the
-one-phrase message) and no package. A package that misses the quality budgets is also a
-``fail``: it is never handed out as a map. Each build runs in a child process with a time
-and memory limit; a job that took the worker down twice is failed instead of being retried
-forever. A success writes metrics, warnings, check results, file rows and the status in
-one transaction.
+Each build runs in a child process with a time and memory limit. What its outcome means (the
+reason of a failure, the quality budgets, how often a job is tried) is decided in
+``nvc.service.domain.builds``; this module runs the process, the consumer loop and the
+schedule. A success writes metrics, warnings, check results, file rows and the status in one
+transaction.
 """
 
 from __future__ import annotations
 
-import hashlib
+import contextvars
 import json
 import logging
 import os
@@ -26,7 +27,6 @@ import threading
 import time
 import zipfile
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -35,9 +35,23 @@ from pika.exceptions import AMQPError
 from prometheus_client import start_http_server
 from sqlalchemy.engine import Engine
 
+from nvc.checksum import sha256_file
 from nvc.service.bundle import BundleError, BundleFiles, extract
 from nvc.service.cache import JobLists, NoCache, cache_for
 from nvc.service.db import now
+from nvc.service.domain import builds
+from nvc.service.domain.builds import (
+    ABANDONED,
+    CRASH,
+    FAIL,
+    MAX_ATTEMPTS,
+    OVER_BUDGET,
+    SERVICE_ERROR,
+    SUCCESS,
+    TIMEOUT,
+    BuildOutcome,
+    Finished,
+)
 from nvc.service.domain.retention import forget_expired_access, purge_expired
 from nvc.service.logs import job_context
 from nvc.service.metrics import (
@@ -57,44 +71,18 @@ log = logging.getLogger("nvc.worker")
 
 PACKAGE = ("map.glb", "collision.glb", "manifest.json", "bounds.json", "report.json")
 
-MAX_ATTEMPTS = 2
 MEMORY_LIMIT_BYTES = 6 * 1024**3
+# Lines of the build process's output logged when a build fails.
+OUTPUT_TAIL_LINES = 20
 # Jobs of a worker that died are looked for this often, the retention purge runs daily.
 REQUEUE_EVERY_SEC = 60
 RECONNECT_SEC = 5
 PURGE_EVERY_SEC = 24 * 3600
-
-# Pipeline exception class → failure_reasons.code; the messages live in the database
-# (db/seed/reference.sql), so the phone, the browser and the reports show the same text.
-REASONS = {
-    "PosesRequiredError": "no_poses",
-    "PoseValidationError": "bad_poses",
-    "DepthBundleError": "bad_depth",
-    "ZoneCropError": "no_zone",
-    "ReconstructionError": "no_surface",
-}
-SERVICE_ERROR = "service_error"
-TIMEOUT = "timeout"
-NOT_WALKABLE = "not_walkable"
-OVER_BUDGET = "over_budget"
-MAX_DETAIL = 2000
-
-
-@dataclass(frozen=True)
-class BuildOutcome:
-    """``error`` is the pipeline exception class name, ``timeout`` or None on success."""
-
-    error: str | None = None
-    message: str = ""
+# A job still marked running is taken again only after this long (Settings.stale_job_sec).
+STALE_SEC = Settings.stale_job_sec
 
 
 Builder = Callable[[BundleFiles, Path], BuildOutcome]
-
-
-def _limit_memory() -> None:
-    import resource
-
-    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES))
 
 
 def _child_env() -> dict[str, str]:
@@ -106,55 +94,85 @@ def _child_env() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if not key.startswith("NVC_")}
 
 
-def subprocess_builder(timeout_sec: int) -> Builder:
-    """Run the pipeline in ``nvc.service.build_job``; kill it after ``timeout_sec``."""
+def _log_output(output: bytes | str | None) -> None:
+    """The last lines the build process printed, for a build that failed."""
+    if not output:
+        return
+    text = output.decode("utf-8", "replace") if isinstance(output, bytes) else output
+    tail = text.splitlines()[-OUTPUT_TAIL_LINES:]
+    log.warning("build output, last %d lines", len(tail), extra={"output": "\n".join(tail)})
+
+
+def subprocess_builder(timeout_sec: int, memory_limit_bytes: int = MEMORY_LIMIT_BYTES) -> Builder:
+    """Run the pipeline in ``nvc.service.build_job``; kill it after ``timeout_sec``.
+
+    The child sets its own memory limit before it loads the pipeline. Its stdout and stderr are
+    kept together and logged only when the build fails.
+    """
 
     def build(files: BundleFiles, out: Path) -> BuildOutcome:
         outcome = out.parent / "outcome.json"
         command = [sys.executable, "-m", "nvc.service.build_job"]
         command += [str(files.video), str(files.poses), str(files.metadata), str(out), str(outcome)]
+        command.append(str(memory_limit_bytes))
         try:
-            subprocess.run(
+            done = subprocess.run(
                 command,
                 timeout=timeout_sec,
                 check=False,
                 env=_child_env(),
-                preexec_fn=_limit_memory if sys.platform == "linux" else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
             )
-        except subprocess.TimeoutExpired:
-            return BuildOutcome("timeout", f"killed after {timeout_sec} s")
+        except subprocess.TimeoutExpired as exc:
+            _log_output(exc.output)
+            return BuildOutcome(TIMEOUT, f"killed after {timeout_sec} s")
         if not outcome.is_file():
-            return BuildOutcome("crash", "build process exited without an outcome")
+            _log_output(done.stdout)
+            message = f"build process exited with code {done.returncode} without an outcome"
+            return BuildOutcome(CRASH, message)
         result = json.loads(outcome.read_text(encoding="utf-8"))
-        return BuildOutcome(result["error"], result.get("message", ""))
+        if result["error"] is not None:
+            _log_output(done.stdout)
+        return BuildOutcome(result["error"], result.get("message", ""), result.get("code"))
 
     return build
 
 
-ABANDONED = "worker stopped during the build twice"
-
-
-def next_queued(engine: Engine) -> str | None:
-    """The oldest job waiting to be built."""
-    with units_of_work(engine).begin() as db:
-        queued = Jobs(db).queued_ids()
-    return queued[0] if queued else None
-
-
-def claim(engine: Engine, job_id: str, *, redelivered: bool = False) -> bool:
-    """Mark the job as running; False if there is nothing to build for this message.
+def claim(
+    engine: Engine,
+    job_id: str,
+    *,
+    redelivered: bool = False,
+    stale_sec: int = STALE_SEC,
+    lists: JobLists | None = None,
+) -> str | None:
+    """Mark the job as running and return its owner; None if there is nothing to build for
+    this message.
 
     A message the broker gives again after a worker died finds its job still running: it is
-    built once more, and failed once it has used up MAX_ATTEMPTS.
+    built once more when it has run longer than ``stale_sec`` (a live build is left alone), and
+    failed once it has used up MAX_ATTEMPTS.
     """
     moment = now()
+    stale_before = moment - timedelta(seconds=stale_sec)
     with units_of_work(engine).begin() as db:
         jobs = Jobs(db)
-        if jobs.claim(job_id, moment, retry=redelivered, max_attempts=MAX_ATTEMPTS):
-            return True
-        if redelivered:
-            jobs.abandon(job_id, moment, failure_code=SERVICE_ERROR, detail=ABANDONED)
-        return False
+        owner = jobs.claim(
+            job_id, moment, retry=redelivered, stale_before=stale_before, max_attempts=MAX_ATTEMPTS
+        )
+        if owner is not None or not redelivered:
+            return owner
+        abandoned = jobs.abandon(
+            job_id,
+            moment,
+            stale_before=stale_before,
+            failure_code=SERVICE_ERROR,
+            detail=ABANDONED,
+        )
+    if abandoned is not None and lists is not None:
+        lists.changed(abandoned)
+    return None
 
 
 def requeue_stale(engine: Engine, older_than_sec: int, lists: JobLists | None = None) -> int:
@@ -179,47 +197,16 @@ def requeue_stale(engine: Engine, older_than_sec: int, lists: JobLists | None = 
 
 def _finish(jobs: Jobs, job_id: str, **values: Any) -> None:
     if values.get("detail"):
-        values["detail"] = values["detail"][:MAX_DETAIL]
+        values["detail"] = builds.detail(values["detail"])
     jobs.finish(job_id, now(), **values)
 
 
-def fail(engine: Engine, job_id: str, code: str, detail: str, method: str | None = None) -> None:
+def fail(
+    engine: Engine, job_id: str, code: str, detail: str, method: str | None = None
+) -> Finished:
     with units_of_work(engine).begin() as db:
-        _finish(Jobs(db), job_id, status="fail", failure_code=code, detail=detail, method=method)
-
-
-def _triangles(path: Path) -> int:
-    import trimesh
-
-    mesh = trimesh.load(path, force="mesh")
-    assert isinstance(mesh, trimesh.Trimesh)
-    return len(mesh.faces)
-
-
-def _metrics(out: Path) -> tuple[dict[str, Any], list[str]]:
-    """Row of job_metrics and the report warnings."""
-    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-    bounds = json.loads((out / "bounds.json").read_text(encoding="utf-8"))
-    size = [hi - lo for lo, hi in zip(bounds["min"], bounds["max"])]
-    coverage = report.get("coverage")
-    row = {
-        "visual_triangles": _triangles(out / "map.glb"),
-        "collision_triangles": _triangles(out / "collision.glb"),
-        "map_bytes": (out / "map.glb").stat().st_size,
-        "collision_bytes": (out / "collision.glb").stat().st_size,
-        "zone_x_m": round(size[0], 3),
-        "zone_z_m": round(size[2], 3),
-        "height_m": round(size[1], 3),
-        "coverage": round(coverage, 3) if coverage is not None else None,
-        "frame_count": report.get("frame_count"),
-    }
-    return row, [str(text) for text in report.get("warnings", []) if text]
-
-
-def _reason(outcome: BuildOutcome) -> str:
-    if outcome.error == "timeout":
-        return TIMEOUT
-    return REASONS.get(outcome.error or "", SERVICE_ERROR)
+        _finish(Jobs(db), job_id, status=FAIL, failure_code=code, detail=detail, method=method)
+    return Finished(FAIL, code)
 
 
 def _save_checks(jobs: Jobs, job_id: str, results: Any) -> None:
@@ -237,16 +224,12 @@ def _save_checks(jobs: Jobs, job_id: str, results: Any) -> None:
     )
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def _read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
-def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> str:
-    """Build one claimed job and record its outcome. Returns the final status."""
+def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> Finished:
+    """Build one claimed job and record its outcome."""
     from nvc.quality import evaluate_package
 
     units = units_of_work(engine)
@@ -256,49 +239,56 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
         kinds = jobs.artifact_kinds()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        capture = work / "capture.zip"
-        store.fetch(capture_key, capture)
         try:
-            files = extract(capture, work / "bundle")
+            # Unpacked straight from the store: stored objects never change.
+            files = extract(store.path(capture_key), work / "bundle")
         except (BundleError, FileNotFoundError) as exc:
-            fail(engine, job_id, SERVICE_ERROR, str(exc))
-            return "fail"
+            return fail(engine, job_id, SERVICE_ERROR, str(exc))
         out = work / "package"
         outcome = build(files, out)
         if outcome.error is not None:
-            if outcome.error not in REASONS:
+            if not builds.capture_rejected(outcome):
                 log.error("job %s: %s %s", job_id, outcome.error, outcome.message)
-            fail(engine, job_id, _reason(outcome), f"{outcome.error}: {outcome.message}")
-            return "fail"
+            detail = f"{outcome.error}: {outcome.message}"
+            return fail(engine, job_id, builds.reason(outcome), detail)
 
-        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        manifest = _read_json(out / "manifest.json")
+        report = _read_json(out / "report.json")
         method = manifest.get("reconstruction_method")
-        report = json.loads((out / "report.json").read_text(encoding="utf-8"))
-        if report.get("status") == "fail":
-            detail = "; ".join(report.get("errors", [])) or "report status is fail"
-            fail(engine, job_id, NOT_WALKABLE, detail, method)
-            return "fail"
+        refused = builds.not_walkable(report)
+        if refused is not None:
+            return fail(engine, job_id, builds.NOT_WALKABLE, refused, method)
 
         quality = evaluate_package(out)
-        if not quality.ok:
-            failures = "; ".join(f"{item.code}: {item.detail}" for item in quality.failures())
+        refused = builds.over_budget(quality)
+        if refused is not None:
             with units.begin() as db:
                 jobs = Jobs(db)
                 _save_checks(jobs, job_id, quality.results)
                 _finish(
                     jobs,
                     job_id,
-                    status="fail",
+                    status=FAIL,
                     failure_code=OVER_BUDGET,
-                    detail=failures,
+                    detail=refused,
                     method=method,
                 )
-            return "fail"
+            return Finished(FAIL, OVER_BUDGET)
 
-        metrics, warnings = _metrics(out)
+        metrics, warnings = builds.metrics(
+            report,
+            _read_json(out / "bounds.json"),
+            quality,
+            map_bytes=(out / "map.glb").stat().st_size,
+            collision_bytes=(out / "collision.glb").stat().st_size,
+        )
         with zipfile.ZipFile(out / "package.zip", "w", zipfile.ZIP_DEFLATED) as package:
             for name in PACKAGE:
                 package.write(out / name, name)
+        # The manifest lists the checksums of the files it describes; the rest are hashed here.
+        checksums = manifest.get("checksums")
+        if not isinstance(checksums, dict):
+            checksums = {}
         try:
             stored = []
             for path in sorted(out.iterdir()):
@@ -311,7 +301,7 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
                             "kind": path.name,
                             "storage_key": key,
                             "size_bytes": path.stat().st_size,
-                            "sha256": _sha256(path),
+                            "sha256": checksums.get(path.name) or sha256_file(path),
                             "created_at": now(),
                         }
                     )
@@ -319,13 +309,22 @@ def run_job(engine: Engine, store: LocalStore, job_id: str, build: Builder) -> s
                 jobs = Jobs(db)
                 jobs.add_result(job_id, metrics, warnings, stored)
                 _save_checks(jobs, job_id, quality.results)
-                _finish(jobs, job_id, status="success", method=method)
+                _finish(jobs, job_id, status=SUCCESS, method=method)
         except Exception:
+            if _status(engine, job_id) == SUCCESS:
+                # Another build of this job committed first: its rows point at these keys.
+                log.warning("job %s was stored by another build; this result is dropped", job_id)
+                return Finished(SUCCESS)
             # The job was erased or purged while it was being built, or the database failed:
             # no row points at these files, so they must not stay in the store.
             store.delete_prefix(f"packages/{job_id}")
             raise
-        return "success"
+        return Finished(SUCCESS)
+
+
+def _status(engine: Engine, job_id: str) -> str | None:
+    with units_of_work(engine).begin() as db:
+        return Jobs(db).status_of(job_id)
 
 
 def handle(
@@ -336,54 +335,38 @@ def handle(
     *,
     redelivered: bool = False,
     lists: JobLists | None = None,
+    stale_sec: int = STALE_SEC,
 ) -> str | None:
     """One message: claim the job, build it, record the outcome. Returns the final status, or
     None when the message had nothing to build."""
     lists = lists or JobLists(NoCache())
-    owner = _owner(engine, job_id)
-    if not claim(engine, job_id, redelivered=redelivered):
-        if owner and redelivered:
-            lists.changed(owner)  # it may just have been failed as abandoned
+    owner = claim(engine, job_id, redelivered=redelivered, stale_sec=stale_sec, lists=lists)
+    if owner is None:
         log.info("nothing to build for %s", job_id)
         return None
-    if owner:
-        lists.changed(owner)
+    lists.changed(owner)
     WORKER_BUSY.set(1)
     log.info("building %s", job_id)
     started = time.monotonic()
     try:
-        status = run_job(engine, store, job_id, build)
+        finished = run_job(engine, store, job_id, build)
     except Exception as exc:  # noqa: BLE001 - a broken bundle must not stop the worker
         log.exception("job %s could not be built", job_id)
-        fail(engine, job_id, SERVICE_ERROR, str(exc))
-        status = "fail"
+        finished = fail(engine, job_id, SERVICE_ERROR, str(exc))
     finally:
         WORKER_BUSY.set(0)
     seconds = time.monotonic() - started
-    if owner:
-        lists.changed(owner)
+    lists.changed(owner)
     BUILD_DURATION.observe(seconds)
-    BUILDS.labels(status, _failure_code(engine, job_id) or "none").inc()
+    BUILDS.labels(finished.status, finished.failure_code or "none").inc()
     log.info(
         "%s %s in %.0f s",
         job_id,
-        status,
+        finished.status,
         seconds,
-        extra={"status": status, "duration_ms": round(seconds * 1000)},
+        extra={"status": finished.status, "duration_ms": round(seconds * 1000)},
     )
-    return status
-
-
-def _owner(engine: Engine, job_id: str) -> str | None:
-    with units_of_work(engine).begin() as db:
-        view = Jobs(db).find(job_id)
-    return view.owner_id if view else None
-
-
-def _failure_code(engine: Engine, job_id: str) -> str | None:
-    with units_of_work(engine).begin() as db:
-        view = Jobs(db).find(job_id)
-    return view.failure_code if view else None
+    return finished.status
 
 
 def run_forever(settings: Settings, engine: Engine, poll_sec: float = 2.0) -> None:
@@ -429,14 +412,27 @@ def _serve(
         with job_context(job_id):
             _while_alive(
                 consumer,
-                lambda: handle(engine, store, job_id, build, redelivered=redelivered, lists=lists),
+                lambda: handle(
+                    engine,
+                    store,
+                    job_id,
+                    build,
+                    redelivered=redelivered,
+                    lists=lists,
+                    stale_sec=settings.stale_job_sec,
+                ),
             )
         consumer.ack(delivery)
 
 
 def _while_alive(consumer: Consumer, work: Callable[[], object]) -> None:
     """Run ``work`` in a thread and answer the broker's heartbeats until it ends: a build may
-    take 15 minutes, far longer than the broker waits for a silent connection."""
+    take 15 minutes, far longer than the broker waits for a silent connection.
+
+    The thread runs in a copy of this context, so its log lines carry the job id. When the
+    connection fails, the build is still waited for before the error goes up: the worker
+    connects again only once the build's outcome is recorded, never beside it.
+    """
     errors: list[BaseException] = []
 
     def target() -> None:
@@ -445,11 +441,15 @@ def _while_alive(consumer: Consumer, work: Callable[[], object]) -> None:
         except BaseException as exc:  # noqa: BLE001 - re-raised in the consumer's thread
             errors.append(exc)
 
-    thread = threading.Thread(target=target, name="build")
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(target,), name="build")
     thread.start()
-    while thread.is_alive():
-        consumer.keep_alive(1)
-        thread.join(timeout=0)
+    try:
+        while thread.is_alive():
+            consumer.keep_alive(1)
+            thread.join(timeout=0)
+    except Exception:
+        thread.join()
+        raise
     if errors:
         raise errors[0]
 

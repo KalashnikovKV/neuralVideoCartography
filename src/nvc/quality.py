@@ -59,6 +59,10 @@ class CriterionResult:
 @dataclass(frozen=True)
 class QualityReport:
     results: tuple[CriterionResult, ...]
+    # Faces of the meshes the checks loaded (a successful package only), so the caller does not
+    # have to load the GLB files again to count them.
+    visual_faces: int | None = None
+    collision_faces: int | None = None
 
     @property
     def ok(self) -> bool:
@@ -94,7 +98,11 @@ def evaluate_package(
     results.append(_check_q5(visual, collision))
     results.append(_check_meters(manifest, visual, limits))
     results.append(_check_zone(visual))
-    return QualityReport(results=tuple(results))
+    return QualityReport(
+        results=tuple(results),
+        visual_faces=len(visual.faces) if visual is not None else None,
+        collision_faces=len(collision.faces) if collision is not None else None,
+    )
 
 
 def compare_runs(

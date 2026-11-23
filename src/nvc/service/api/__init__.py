@@ -32,8 +32,10 @@ from nvc.service.api.routes import auth, devices, jobs, pairings, samples
 from nvc.service.api.routes.web import web_router
 from nvc.service.cache import DeviceKeys, JobLists, NoCache, RedisCache, redis_client
 from nvc.service.db import connect
+from nvc.service.domain.access import AccessService
 from nvc.service.domain.errors import DomainError
-from nvc.service.domain.jobs import JobService
+from nvc.service.domain.jobs import JobService, too_large
+from nvc.service.domain.pairing import PairingService
 from nvc.service.logs import METRICS_PATH, RequestContext
 from nvc.service.metrics import latest
 from nvc.service.queue import job_queue
@@ -66,13 +68,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.context = AppContext(
         settings=settings,
-        units=units,
-        store=store,
+        access=AccessService(units, DeviceKeys(cache), settings.session_ttl_sec),
+        pairing=PairingService(units, settings.pairing_ttl_sec, settings.session_ttl_sec),
         jobs=JobService(
             units, store, settings.max_upload_bytes, job_queue(settings.rabbitmq_url), lists
         ),
         limits=rate_limits(client),
-        device_keys=DeviceKeys(cache),
         lists=lists,
     )
     app.add_exception_handler(DomainError, domain_error)
@@ -87,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         upload_path="/api/jobs",
         # The multipart envelope around the zip is a few hundred bytes; 1 MB is plenty.
         max_upload_bytes=settings.max_upload_bytes + 1024 * 1024,
+        upload_too_large=too_large(settings.max_upload_bytes),
         session_cookie=SESSION_COOKIE,
     )
     # Outermost: every answer, a refusal of the guard included, carries the request id, and

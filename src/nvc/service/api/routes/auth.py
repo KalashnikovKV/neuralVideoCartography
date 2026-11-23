@@ -20,11 +20,9 @@ from nvc.service.api.context import (
     context,
     problem,
 )
-from nvc.service.db import LINK_ONCE
-from nvc.service.domain import access, pairing
+from nvc.service.domain import pairing
 from nvc.service.domain.access import Caller
 from nvc.service.domain.errors import Gone
-from nvc.service.repositories import ping
 
 router = APIRouter(tags=["Sign-in"])
 SPENT_LINK = "This sign-in link has already been used or has expired."
@@ -49,8 +47,7 @@ def redeem_login_link(
     10 minutes. The answer sets the `nvc_session` cookie.
     """
     ctx.throttle("redeem", client_ip(request))
-    with ctx.units.begin() as db:
-        session = access.open_link(db, body.token, LINK_ONCE, ctx.settings.session_ttl_sec)
+    session = ctx.access.redeem(body.token)
     if session is None:
         raise Gone(SPENT_LINK)
     response = Response(status_code=204)
@@ -61,8 +58,7 @@ def redeem_login_link(
 @router.get("/api/health", include_in_schema=False)
 def health(ctx: AppContext = Depends(context)) -> dict[str, str]:
     """Liveness for the container healthcheck: the API answers and the database is reachable."""
-    with ctx.units() as db:
-        ping(db)
+    ctx.access.ping()
     return {"status": "ok"}
 
 
@@ -80,17 +76,15 @@ def open_test_link(
     it out of the phone's maps, and opening the link again keeps the reviewer's own builds.
     """
     ctx.throttle("redeem", client_ip(request))
-    current = request.cookies.get(SESSION_COOKIE)
-    with ctx.units.begin() as db:
-        if current and access.session_owner(db, current):
-            return RedirectResponse("/maps", status_code=303)
-        session = access.open_reviewer_workspace(
-            db, token, ctx.settings.session_ttl_sec, pairing.describe_browser(user_agent or "")
-        )
-    if session is None:
+    visit = ctx.access.visit_reviewer_link(
+        token, request.cookies.get(SESSION_COOKIE), pairing.describe_browser(user_agent or "")
+    )
+    if visit.signed_in:
+        return RedirectResponse("/maps", status_code=303)
+    if visit.session is None:
         return RedirectResponse("/login?link=expired", status_code=303)
     response = RedirectResponse("/maps", status_code=303)
-    ctx.set_session(response, session)
+    ctx.set_session(response, visit.session)
     return response
 
 
@@ -110,8 +104,7 @@ def sign_out(
     """End this browser's session; signing out twice is not an error."""
     session = request.cookies.get(SESSION_COOKIE)
     if session:
-        with ctx.units.begin() as db:
-            access.end_session(db, session)
+        ctx.access.sign_out(session)
     response = Response(status_code=204)
     response.delete_cookie(SESSION_COOKIE, httponly=True, samesite="lax")
     return response

@@ -7,6 +7,7 @@ import numpy as np
 import trimesh
 
 from nvc.constants import DEFAULT_ZONE_SIZE_M
+from nvc.errors import NO_SURFACE, CaptureError
 from nvc.ingest.depth_bundle import (
     DepthBundleError,
     load_depth_bundle,
@@ -59,8 +60,10 @@ class ReconstructResult:
     capture_offset_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
-class ReconstructionError(RuntimeError):
+class ReconstructionError(CaptureError, RuntimeError):
     """The capture did not produce an 80×80 cm map."""
+
+    code = NO_SURFACE
 
 
 def reconstruct_geometry(
@@ -88,7 +91,13 @@ def reconstruct_geometry(
 
     try:
         mesh, method = _reconstruct_from_frames(frames, config, poses_path, depth_index_path)
-    except (PoseValidationError, PosesRequiredError, ZoneCropError, ReconstructionError):
+    except (
+        PoseValidationError,
+        PosesRequiredError,
+        ZoneCropError,
+        ReconstructionError,
+        DepthBundleError,
+    ):
         raise
     except Exception as exc:
         raise ReconstructionError(f"Depth reconstruction failed ({exc}).") from exc

@@ -120,11 +120,12 @@ class Jobs:
         )
         self.db.flush()
 
-    def queue_again(self, job_id: str, moment: datetime) -> None:
-        """A job the service failed goes back to the queue as if it were new."""
-        self.db.execute(
+    def queue_again(self, job_id: str, moment: datetime) -> bool:
+        """A failed job goes back to the queue as if it were new; False if it is not failed
+        (another request queued it again first)."""
+        result = self.db.execute(
             update(Job)
-            .where(Job.id == job_id)
+            .where(Job.id == job_id, Job.status == FAIL)
             .values(
                 status=QUEUED,
                 attempts=0,
@@ -137,6 +138,7 @@ class Jobs:
             )
             .execution_options(synchronize_session=False)
         )
+        return int(result.rowcount) == 1  # type: ignore[attr-defined]
 
     def samples(self, owner_id: str, sample_id: int | None = None) -> list[Any]:
         """Sample captures with the owner's latest job built from each (or None):
@@ -165,8 +167,8 @@ class Jobs:
 
     # --- What the worker does -----------------------------------------------------------
 
-    def find(self, job_id: str) -> JobView | None:
-        return self.db.scalars(select(JobView).where(JobView.job_id == job_id)).first()
+    def status_of(self, job_id: str) -> str | None:
+        return self.db.scalar(select(Job.status).where(Job.id == job_id))
 
     def queued_ids(self) -> list[str]:
         """Jobs waiting to be built, oldest first."""
@@ -174,31 +176,48 @@ class Jobs:
             self.db.scalars(select(Job.id).where(Job.status == QUEUED).order_by(Job.created_at))
         )
 
-    def claim(self, job_id: str, moment: datetime, *, retry: bool, max_attempts: int) -> bool:
+    def claim(
+        self,
+        job_id: str,
+        moment: datetime,
+        *,
+        retry: bool,
+        stale_before: datetime,
+        max_attempts: int,
+    ) -> str | None:
         """Mark the job as running if it is queued, or, when ``retry`` (the broker gave it again
-        after a worker died), still marked running. False if it is not there to build: done,
-        claimed by another worker, out of attempts, or deleted."""
+        after a worker died), still marked running since before ``stale_before``: a job a live
+        worker is building is never taken. Returns the owner of the claimed job; None if it is
+        not there to build: done, being built, out of attempts, or deleted."""
         waiting = Job.status == QUEUED
         if retry:
-            waiting = or_(waiting, Job.status == RUNNING)
-        claimed = self.db.execute(
+            waiting = or_(waiting, and_(Job.status == RUNNING, Job.started_at < stale_before))
+        return self.db.execute(
             update(Job)
             .where(Job.id == job_id, waiting, Job.attempts < max_attempts)
             .values(status=RUNNING, started_at=moment, attempts=Job.attempts + 1)
-            .returning(Job.id)
+            .returning(_owner_of_job())
             .execution_options(synchronize_session=False)
-        ).first()
-        return claimed is not None
+        ).scalar()
 
-    def abandon(self, job_id: str, moment: datetime, *, failure_code: str, detail: str) -> bool:
-        """Fail a job still marked running whose workers died on it; False if it is not."""
-        result = self.db.execute(
+    def abandon(
+        self,
+        job_id: str,
+        moment: datetime,
+        *,
+        stale_before: datetime,
+        failure_code: str,
+        detail: str,
+    ) -> str | None:
+        """Fail a job still marked running since before ``stale_before`` whose workers died on
+        it; returns its owner, or None if there is no such job."""
+        return self.db.execute(
             update(Job)
-            .where(Job.id == job_id, Job.status == RUNNING)
+            .where(Job.id == job_id, Job.status == RUNNING, Job.started_at < stale_before)
             .values(status=FAIL, failure_code=failure_code, detail=detail, finished_at=moment)
+            .returning(_owner_of_job())
             .execution_options(synchronize_session=False)
-        )
-        return int(result.rowcount) == 1  # type: ignore[attr-defined]
+        ).scalar()
 
     def requeue_stale(
         self,
@@ -267,3 +286,8 @@ class Jobs:
                 ],
             )
         self.db.execute(insert(Artifact), artifacts)
+
+
+def _owner_of_job() -> Any:
+    """The owner of the job a statement on ``jobs`` touches, to return with it."""
+    return select(Capture.owner_id).where(Capture.id == Job.capture_id).scalar_subquery()

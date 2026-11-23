@@ -10,6 +10,9 @@
 
 Seeing the QR code or the code is not enough to sign in: the session goes only to the browser
 that holds the cookie, and only after the phone owner approves on the phone.
+
+The functions work inside a unit of work the caller opened; ``PairingService`` gives the API
+each step as one unit of work of its own.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from nvc.service.db import LINK_PAIR, new_token, now, token_hash
 from nvc.service.domain.errors import Invalid, NotFound
-from nvc.service.repositories import BrowserSessions, Links, Pairings
+from nvc.service.repositories import BrowserSessions, Links, Pairings, UnitsOfWork
 
 # 32 letters and digits without 0, O, 1 and I, so the code is easy to read and to type.
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -41,6 +44,7 @@ WRONG_CODE = "This code is wrong or has expired. Refresh the page on the compute
 EITHER_KEY = "Send either the QR code or the typed code."
 FOREIGN_QR = "This is not an NVC Maps sign-in QR code."
 CODE_FORMAT = "The code has 8 letters and digits, like KQ7P-4XHM."
+NO_COMPUTER = "This computer is not connected."
 
 
 @dataclass(frozen=True)
@@ -194,3 +198,39 @@ def connected(db: Session, owner_id: str) -> list[Any]:
 def disconnect(db: Session, owner_id: str, session_id: int) -> bool:
     """End one of the owner's browser sessions; False if it is not theirs or already gone."""
     return BrowserSessions(db).end_one_of(owner_id, session_id)
+
+
+class PairingService:
+    """Connecting computers to a phone and signing them out; each step is one unit of work."""
+
+    def __init__(self, units: UnitsOfWork, pairing_ttl_sec: int, session_ttl_sec: int) -> None:
+        self.units = units
+        self.pairing_ttl_sec = pairing_ttl_sec
+        self.session_ttl_sec = session_ttl_sec
+
+    def start(self, user_agent: str) -> NewPairing:
+        with self.units.begin() as db:
+            return start(db, describe_browser(user_agent), self.pairing_ttl_sec)
+
+    def claim(self, browser_secret: str) -> str:
+        """PENDING, EXPIRED or the new session token of the browser that asked."""
+        with self.units.begin() as db:
+            return claim(db, browser_secret, self.session_ttl_sec)
+
+    def waiting_for(self, qr: str | None, code: str | None) -> Any:
+        with self.units.begin() as db:
+            return waiting_for(db, qr, code)
+
+    def approve(self, qr: str | None, code: str | None, owner_id: str) -> None:
+        with self.units.begin() as db:
+            approve_waiting(db, qr, code, owner_id)
+
+    def computers(self, owner_id: str) -> list[Any]:
+        with self.units.begin() as db:
+            return connected(db, owner_id)
+
+    def disconnect(self, owner_id: str, session_id: int) -> None:
+        """Sign one of the owner's computers out; NotFound if it is not theirs or gone."""
+        with self.units.begin() as db:
+            if not disconnect(db, owner_id, session_id):
+                raise NotFound(NO_COMPUTER)

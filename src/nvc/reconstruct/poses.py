@@ -7,15 +7,20 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
+from nvc.errors import BAD_POSES, NO_POSES, CaptureError
 from nvc.ingest.frames import VideoFrame
 
 
-class PosesRequiredError(ValueError):
+class PosesRequiredError(CaptureError, ValueError):
     """Raised when accurate camera poses are required but not provided."""
 
+    code = NO_POSES
 
-class PoseValidationError(ValueError):
+
+class PoseValidationError(CaptureError, ValueError):
     """Raised when poses.json is invalid or cannot be matched to video frames."""
+
+    code = BAD_POSES
 
 
 @dataclass(frozen=True)
@@ -41,7 +46,10 @@ class PoseBundle:
 
 def load_pose_bundle(path: Path) -> PoseBundle:
     """Load platform-neutral camera poses from JSON."""
-    payload = json.loads(path.expanduser().resolve().read_text(encoding="utf-8"))
+    try:
+        payload = json.loads(path.expanduser().resolve().read_text(encoding="utf-8"))
+    except ValueError as exc:  # not JSON, or not UTF-8
+        raise PoseValidationError(f"poses.json is not valid JSON: {exc}") from exc
 
     if not isinstance(payload, dict):
         msg = "poses.json must be an object with schema_version and frames"
@@ -53,7 +61,9 @@ def load_pose_bundle(path: Path) -> PoseBundle:
         raise PoseValidationError(msg)
 
     coordinate_system = payload.get("coordinate_system", {})
-    if coordinate_system.get("convention") != "camera_to_world":
+    if not isinstance(coordinate_system, dict) or (
+        coordinate_system.get("convention") != "camera_to_world"
+    ):
         msg = "poses.json must use camera_to_world convention"
         raise PoseValidationError(msg)
 
@@ -64,8 +74,12 @@ def load_pose_bundle(path: Path) -> PoseBundle:
 
     frames: list[PoseFrame] = []
     for index, entry in enumerate(raw_frames):
-        timestamp = float(entry["timestamp_sec"])
-        matrix = np.asarray(entry["transform"], dtype=np.float64)
+        try:
+            timestamp = float(entry["timestamp_sec"])
+            matrix = np.asarray(entry["transform"], dtype=np.float64)
+        except (KeyError, TypeError, ValueError) as exc:
+            msg = f"Pose frame {index} is malformed: {exc!r}"
+            raise PoseValidationError(msg) from exc
         if matrix.shape != (4, 4):
             msg = f"Pose frame {index} transform must be 4x4, got {matrix.shape}"
             raise PoseValidationError(msg)

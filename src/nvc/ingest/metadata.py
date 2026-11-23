@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from nvc.constants import (
     CAPTURE_MODE_MAP_ZONE,
@@ -22,9 +22,16 @@ from nvc.constants import (
     SMALL_ZONE_POSE_SPAN_M,
     SMALL_ZONE_VOXEL_SIZE_M,
 )
+from nvc.errors import BAD_METADATA, CaptureError
 from nvc.platform.open3d import is_open3d_tsdf_enabled
 from nvc.reconstruct.poses import load_pose_bundle
 from nvc.types.config import PipelineConfig
+
+
+class MetadataError(CaptureError, ValueError):
+    """Raised when metadata.json exists but is not valid JSON or breaks the metadata contract."""
+
+    code = BAD_METADATA
 
 
 class CameraIntrinsicsMetadata(BaseModel):
@@ -105,11 +112,17 @@ def load_capture_metadata(path: Path | str | None) -> CaptureMetadata | None:
     if not metadata_path.is_file():
         return None
 
-    payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+    try:
+        payload = json.loads(metadata_path.read_text(encoding="utf-8"))
+    except ValueError as exc:  # not JSON, or not UTF-8
+        raise MetadataError(f"metadata.json is not valid JSON: {exc}") from exc
     if not isinstance(payload, dict):
         return None
 
-    return CaptureMetadata.model_validate(payload)
+    try:
+        return CaptureMetadata.model_validate(payload)
+    except ValidationError as exc:
+        raise MetadataError(f"metadata.json is not valid: {exc}") from exc
 
 
 def resolve_depth_index_path(
