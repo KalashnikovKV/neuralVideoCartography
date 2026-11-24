@@ -391,7 +391,7 @@ applicable with the reason.
 - PostgreSQL 17 documentation: constraints, privileges on views and functions, `SELECT … FOR UPDATE SKIP LOCKED`, `SECURITY DEFINER` functions.
 - Alembic and SQLAlchemy 2.0 documentation.
 - Regulation (EU) 2016/679 (GDPR), Art. 5, 6, 17.
-- Code: [`src/nvc/service/db.py`](../src/nvc/service/db.py), [`api.py`](../src/nvc/service/api.py), [`worker.py`](../src/nvc/service/worker.py), [`migrate.py`](../src/nvc/service/migrate.py).
+- Code: [`src/nvc/service/db.py`](../src/nvc/service/db.py), [`api/`](../src/nvc/service/api/), [`worker.py`](../src/nvc/service/worker.py), [`migrate.py`](../src/nvc/service/migrate.py).
 
 ## 15. Data dictionary
 
