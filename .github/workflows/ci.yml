@@ -76,8 +76,8 @@ jobs:
           path: /github/home/.cache/pip
           key: pip-${{ runner.os }}-py312-${{ hashFiles('pyproject.toml') }}
           restore-keys: pip-${{ runner.os }}-py312-
-      - name: Install system libraries for OpenCV and Open3D
-        run: apt-get update && apt-get install -y --no-install-recommends libgl1 libgomp1 libglib2.0-0
+      - name: Install system libraries for OpenCV, Open3D and pyright's Node
+        run: apt-get update && apt-get install -y --no-install-recommends libgl1 libgomp1 libglib2.0-0 libatomic1
       - name: Install package
         # No PyTorch: the tests do not use the monocular depth model.
         # The pip of the base image has advisories of its own: pip-audit would fail on it.
