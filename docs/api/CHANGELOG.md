@@ -6,6 +6,15 @@ The release notes of the HTTP contract of the NVC Maps job service. The format f
 [Semantic Versioning](https://semver.org/) as [concepts/versioning.md](concepts/versioning.md)
 describes. How a change is made is in the same page.
 
+## [1.1.0] - 2026-11-24
+
+### Added
+
+- `GET /api/health` (tag `Service`, schema `Health`) and `GET /t/{token}` (the reviewer link: a
+  303 redirect with the session cookie, or to `/login?link=expired`; 429 over the rate limit) are
+  described in the document. Both existed before and answer exactly as before; they were left out
+  of the document because they are not JSON calls of the clients.
+
 ## [1.0.0] - 2026-11-19
 
 The first documented contract. No operation or field changed; the phone-only operations answer

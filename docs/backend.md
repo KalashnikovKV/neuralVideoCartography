@@ -330,7 +330,7 @@ with self.units.begin() as db:
 | Missing input validation        | ✅     | Pydantic schemas with lengths; zip size, entry count, paths and parts checked; codes and QR texts parsed    |
 | Missing error handling          | ✅     | See _Error handling and logging_                                                                            |
 | Wrong HTTP status codes         | ✅     | See the status table; tests assert them                                                                     |
-| Database inconsistent with docs | ✅     | `tests/unit/test_database.py` compares the tables and the privilege matrix with the migrated database      |
+| Database inconsistent with docs | ✅     | `tests/integration/test_database.py` compares the tables and the privilege matrix with the migrated database      |
 | Missing API documentation       | ✅     | OpenAPI and this document                                                                                   |
 | Poor code quality               | ✅     | ruff (lint and format) in CI, pyright with no errors                                                        |
 | Inefficient queries             | ✅     | Indexes for every lookup (`docs/database.md` §6); a job list is one query on `v_job_status`                |

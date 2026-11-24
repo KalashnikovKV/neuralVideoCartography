@@ -8,7 +8,7 @@ Requirements source of truth: `../diplom-docs-2026-09-27/explain/` (TZ wins on c
 
 ```bash
 source .venv/bin/activate          # Python 3.12 venv (Homebrew python@3.12); install: pip install -e ".[full,service,worker,dev]"
-pytest                             # tests/unit, pythonpath=src
+pytest                             # tests/unit (pipeline), tests/integration (service on real PG/Redis/RabbitMQ), tests/contract (API document)
 pytest tests/unit/test_fusion.py   # single file
 ruff check src tests && ruff format src tests
 nvc build <video.mp4> --poses poses.json --metadata metadata.json
@@ -39,5 +39,5 @@ nvc-service schema-sql > db/schema.sql        # after changing a migration
 - Dependencies: run `pip-audit` before raising or adding pins; floors in `pyproject.toml` close published advisories.
 - Service DB is PostgreSQL only. Schema changes go through a new migration, then regenerate `db/schema.sql`
   and the dictionary in `docs/database.md` (`nvc-service data-dictionary`), add grants and the
-  `PRIVILEGES` entry in `tests/unit/test_database.py`. Rejection texts live in `db/seed/reference.sql`.
+  `PRIVILEGES` entry in `tests/integration/test_database.py`. Rejection texts live in `db/seed/reference.sql`.
 - Don't read `nvc-results/`, `.venv/` or `*.glb` unless asked.

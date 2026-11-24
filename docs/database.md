@@ -16,7 +16,7 @@ Everything here is created by migrations and scripts in [`db/`](../db):
 | Reference data (fixed lists) | [`db/seed/reference.sql`](../db/seed/reference.sql) |
 | Demo data with edge cases | [`db/seed/demo.sql`](../db/seed/demo.sql) |
 | Logical schema | [`docs/database-schema.png`](database-schema.png) (source [`database-schema.mmd`](database-schema.mmd)) |
-| Tests of the schema | [`tests/unit/test_database.py`](../tests/unit/test_database.py) |
+| Tests of the schema | [`tests/integration/test_database.py`](../tests/integration/test_database.py) |
 
 ## Decision record
 
@@ -201,7 +201,7 @@ How it is kept true:
 
 - `PUBLIC` loses all rights on the schema, the database and new functions; nothing is
   granted by default, so a new table is closed until a migration grants it.
-- `tests/unit/test_database.py` compares the real grants with this matrix and fails when a
+- `tests/integration/test_database.py` compares the real grants with this matrix and fails when a
   relation or function is missing from it, so adding an object forces a decision about rights.
 - Passwords are set from `.env` (see [`.env.example`](../.env.example)), which git ignores,
   and stored by PostgreSQL as SCRAM-SHA-256.

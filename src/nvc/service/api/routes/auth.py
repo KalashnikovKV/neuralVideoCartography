@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal, cast
 
-from fastapi import APIRouter, Depends, Header, Request, Response, Security
+from fastapi import APIRouter, Depends, Header, Path, Request, Response, Security
 from fastapi.responses import RedirectResponse
 
 from nvc.service import schemas
@@ -55,17 +55,35 @@ def redeem_login_link(
     return response
 
 
-@router.get("/api/health", include_in_schema=False)
-def health(ctx: AppContext = Depends(context)) -> dict[str, str]:
-    """Liveness for the container healthcheck: the API answers and the database is reachable."""
-    ctx.access.ping()
-    return {"status": "ok"}
+REVIEWER_LINK_ANSWER = {
+    "description": (
+        "A browser redirect. `Location: /maps` with `Set-Cookie: nvc_session=…` for a new reviewer "
+        "workspace (or without a cookie when the browser is signed in already, which keeps its "
+        "session); `Location: /login?link=expired` when the link was replaced or revoked."
+    ),
+    "headers": {
+        "Location": {
+            "description": "`/maps` or `/login?link=expired`",
+            "schema": {"type": "string"},
+        },
+        "Set-Cookie": {
+            "description": "The reviewer session, only for a new workspace",
+            "schema": {"type": "string"},
+        },
+    },
+}
 
 
-@router.get("/t/{token}", include_in_schema=False)
+@router.get(
+    "/t/{token}",
+    status_code=303,
+    response_class=RedirectResponse,
+    responses={303: REVIEWER_LINK_ANSWER, **TOO_MANY},
+    openapi_extra=OPEN,
+)
 def open_test_link(
-    token: str,
     request: Request,
+    token: str = Path(description="The token of the reviewer link, from `nvc-service test-link`"),
     user_agent: str | None = Header(default=None),
     ctx: AppContext = Depends(context),
 ) -> RedirectResponse:

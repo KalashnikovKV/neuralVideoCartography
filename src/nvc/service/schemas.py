@@ -236,6 +236,14 @@ class BundleProblem(BaseModel):
     )
 
 
+class Health(BaseModel):
+    """The service answers and its database is reachable."""
+
+    model_config = ConfigDict(json_schema_extra={"examples": [{"status": "ok"}]})
+
+    status: Literal["ok"] = Field(description="Always `ok`; any failure answers 500 instead")
+
+
 class Problem(BaseModel):
     """Every error answer: what happened and what to do, for the user."""
 

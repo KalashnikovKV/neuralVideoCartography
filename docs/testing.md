@@ -7,10 +7,10 @@ document describes the tests as they are on disk. Numbers were measured on 2026-
 
 | Repository | Tests | Coverage | Threshold that fails the build | Tool |
 | --- | --- | --- | --- | --- |
-| `neuralVideoCartography` | 252 | 83.0 % of `src/nvc` | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
+| `neuralVideoCartography` | 253 | 83.1 % of `src/nvc` | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
 | `nvc-walk` | 178 | 100 % statements, branches, functions, lines | 100 % (`vite.config.ts`) | Vitest, React Testing Library, jsdom |
 | `nvc-capture` | 209 | 93.2 % lines, 85.7 % branches | 70 % (`jest.config.js`) | jest-expo, React Native Testing Library, fast-check |
-| Total | 639 | | | |
+| Total | 640 | | | |
 
 ## Architecture Decision Record
 
@@ -76,7 +76,7 @@ CI on every push and pull request:
 **Positive:**
 
 - The tests found real defects (see Implementation Details, section "What the tests found").
-- A refactor of the pipeline can be checked: 252 service tests plus the byte comparison on real
+- A refactor of the pipeline can be checked: 253 tests plus the byte comparison on real
   captures made on the developer machine.
 - A change of the API without a new reference fails in CI.
 - The database roles, triggers, views and migrations (down and up again) are tested on the
@@ -98,24 +98,24 @@ CI on every push and pull request:
 
 ### The test pyramid per repository
 
-Counts come from the runners (252, 178 and 209 in total). The per-file counts below come from
+Counts come from the runners (253, 178 and 209 in total). The per-file counts below come from
 reading the test files; a file that uses `parametrize` or `it.each` runs more cases than it
 declares, so the per-kind rows may differ from the totals by that expansion. Where this
 happens the row says so.
 
-**neuralVideoCartography (pytest, 252 tests):**
+**neuralVideoCartography (pytest, 253 tests):**
 
 | Kind | Count | Files | What it checks |
 | --- | --- | --- | --- |
-| Integration: API, auth, database, queue, cache | 110 | `test_service.py` 47, `test_operations.py` 20, `test_worker_builds.py` 19, `test_database.py` 13, `test_storage_uploads.py` 11 | Endpoints through `TestClient` with real PostgreSQL; device key, session cookie, phone-only 403, owner isolation 404; upload limits; worker success, failure, timeout, stale-job retry; RabbitMQ publish, acknowledge and redelivery; Redis cache and shared rate limit; migrations down and up, roles, privilege matrix, status trigger, purge, erasure |
-| Contract | 17 | `test_api_docs.py` | OpenAPI document equals the code; every operation names who may call it; examples validate against the models (parametrised). Redocly lint runs in CI as the job `API document` |
-| Unit and pipeline | 125 | `test_meshing.py`, `test_tsdf.py`, `test_fusion.py`, `test_zone_crop.py`, `test_quality_criteria.py`, `test_metadata.py`, `test_metadata_baseline.py`, `test_depth_bundle.py`, `test_depth_inpaint.py`, `test_floater_cleanup.py`, `test_gap_bridge.py`, `test_simplify_mesh.py`, `test_center_mesh.py`, `test_unification.py`, `test_frames.py`, `test_poses.py`, `test_capture_frame.py`, `test_capture_errors.py`, `test_export_writer.py`, `test_pipeline.py`, `test_cli_extended.py`, `test_platform_baseline.py` | Each step of the capture-to-map pipeline on small synthetic data; quality rules; refusal of broken captures with a named reason; the command line |
+| Integration: API, auth, database, queue, cache (`tests/integration/`) | 110 | `test_service.py` 47, `test_operations.py` 20, `test_worker_builds.py` 19, `test_database.py` 13, `test_storage_uploads.py` 11 | Endpoints through `TestClient` with real PostgreSQL; device key, session cookie, phone-only 403, owner isolation 404; upload limits; worker success, failure, timeout, stale-job retry; RabbitMQ publish, acknowledge and redelivery; Redis cache and shared rate limit; migrations down and up, roles, privilege matrix, status trigger, purge, erasure |
+| Contract (`tests/contract/`) | 18 | `test_api_docs.py` | OpenAPI document equals the code; every operation names who may call it; examples validate against the models (parametrised). Redocly lint runs in CI as the job `API document` |
+| Unit and pipeline (`tests/unit/`) | 125 | `test_meshing.py`, `test_tsdf.py`, `test_fusion.py`, `test_zone_crop.py`, `test_quality_criteria.py`, `test_metadata.py`, `test_metadata_baseline.py`, `test_depth_bundle.py`, `test_depth_inpaint.py`, `test_floater_cleanup.py`, `test_gap_bridge.py`, `test_simplify_mesh.py`, `test_center_mesh.py`, `test_unification.py`, `test_frames.py`, `test_poses.py`, `test_capture_frame.py`, `test_capture_errors.py`, `test_export_writer.py`, `test_pipeline.py`, `test_cli_extended.py`, `test_platform_baseline.py` | Each step of the capture-to-map pipeline on small synthetic data; quality rules; refusal of broken captures with a named reason; the command line |
 | End-to-end | 0 in the suite | | The flows are scripted, see below |
 | Property-based, snapshot, mutation, load | 0 | | Not used in this repository |
 
 Tests that use the real Redis and RabbitMQ containers: `test_redis_keeps_answers_and_versions`,
 `test_redis_rate_limit_is_the_same_sliding_window` and
-`test_published_jobs_reach_a_worker_once_acknowledged` in `tests/unit/test_operations.py`. All
+`test_published_jobs_reach_a_worker_once_acknowledged` in `tests/integration/test_operations.py`. All
 tests that use the `client` or `database_url` fixture use the real PostgreSQL.
 
 **nvc-walk (Vitest, 178 tests):** 154 `it(` declarations in 31 test files, the rest come from
@@ -168,9 +168,10 @@ neuralVideoCartography/
 ├── tests/
 │   ├── conftest.py            # fixtures: PostgreSQL, Redis, RabbitMQ, settings, TestClient
 │   ├── fixtures/metadata/     # four capture metadata files (JSON)
-│   └── unit/
-│       ├── helpers.py         # MemoryCache, next_queued (shared test doubles)
-│       └── test_<area>.py     # one file per module or rule set, 28 files
+│   ├── unit/                  # pipeline and pure logic, no services: 22 files, 125 tests
+│   ├── integration/           # the service on real PostgreSQL, Redis and RabbitMQ: 5 files, 110 tests
+│   │   └── helpers.py         # MemoryCache, next_queued (shared test doubles)
+│   └── contract/              # the API document equals the code: test_api_docs.py, 18 tests
 nvc-walk/
 └── __tests__/
     ├── setup.ts               # jest-dom, cleanup, jsdom patches (dialog, Blob)
@@ -201,7 +202,7 @@ Conventions:
 | | `redis_url`, `rabbitmq_url` | URLs of disposable Redis and RabbitMQ, same skip and error rule |
 | | `settings`, `client` | Service settings in a temporary folder; a `TestClient` of the real application |
 | | `zone_poses_path`, `room_poses_path`, `metadata_fixture_dir` | Capture files written to `tmp_path` |
-| | `tests/unit/helpers.py` `MemoryCache` | A cache in the process with a clock the test moves, so expiry is tested without sleeping |
+| | `tests/integration/helpers.py` `MemoryCache` | A cache in the process with a clock the test moves, so expiry is tested without sleeping |
 | | `RecordingQueue`, `DownCache`, `FakeConsumer`, `Heartbeats` (in `test_operations.py`, `test_worker_builds.py`) | Doubles that record what was published or fail on demand |
 | | `fake_package`, `build_ok`, `quality_passes` | Replace the heavy build, so a service test does not run Open3D |
 | | `bundle_bytes` (`test_service.py`) | Builds a capture zip with fixed file dates (`date_time=(2026, 1, 1, 0, 0, 0)`), so the same bytes come out on every run |
@@ -269,7 +270,7 @@ badge at the top of each README.
 
 | Area | Test (file) | What it proves |
 | --- | --- | --- |
-| Input validation | `test_upload_rejects_incomplete_bundle`, `test_oversized_body_is_rejected_before_parsing`, `test_zip_bomb_is_rejected`, `test_huge_zip_directory_is_refused_before_zipfile_reads_it`, `test_zip64_directory_counts_are_read_from_the_zip64_record`, `test_codes_qr_texts_and_browsers_are_read_strictly` (`tests/unit/test_service.py`) | Bad uploads and codes are refused before they are parsed or read |
+| Input validation | `test_upload_rejects_incomplete_bundle`, `test_oversized_body_is_rejected_before_parsing`, `test_zip_bomb_is_rejected`, `test_huge_zip_directory_is_refused_before_zipfile_reads_it`, `test_zip64_directory_counts_are_read_from_the_zip64_record`, `test_codes_qr_texts_and_browsers_are_read_strictly` (`tests/integration/test_service.py`) | Bad uploads and codes are refused before they are parsed or read |
 | | `test_a_malformed_poses_file_is_a_pose_error` and the metadata and depth cases (`tests/unit/test_capture_errors.py`) | A broken capture is refused with a named reason, not a crash |
 | | `__tests__/data/captureZone.property.test.ts`, `__tests__/utils/safePath.test.ts` (`nvc-capture`) | Zone rules hold for any pose track; unsafe paths are rejected |
 | | `__tests__/data/pairing.test.ts`, `__tests__/utils/readZipEntries.test.ts` (`nvc-walk`) | Pairing input and zip reading |
@@ -286,7 +287,7 @@ badge at the top of each README.
 
 | Finding | How it was found | Result |
 | --- | --- | --- |
-| A flaky service test | The test zips carried the current time in their entries, so the same capture could give different bytes | Fixed zip dates, commit `98c5360` in `neuralVideoCartography` (`bundle_bytes` in `tests/unit/test_service.py`) |
+| A flaky service test | The test zips carried the current time in their entries, so the same capture could give different bytes | Fixed zip dates, commit `98c5360` in `neuralVideoCartography` (`bundle_bytes` in `tests/integration/test_service.py`) |
 | Pipeline changes shifting the output | A byte-for-byte comparison of the built map on four real captures (S1, R1, R2 build; N1 fails with `bad_poses`), run by hand on the developer machine | Refactors of the pipeline were checked against it. The captures and baseline are not in the repository |
 | The API reference drifting from the code | `test_the_committed_reference_is_what_the_code_generates` | The reference is regenerated with the code; the test fails otherwise |
 | The browser-built Rapier `.wasm` problem | Found only in a real browser, not by any unit test | An honest gap: it is the reason a browser end-to-end test is the first item of the future work |
@@ -366,12 +367,12 @@ testing of the service rules, a load script for the API.
 
 ## References
 
-- `tests/`, `tests/conftest.py`, `tests/unit/helpers.py`, `pyproject.toml` (`[tool.pytest.ini_options]`, `[tool.coverage.report]`) in `neuralVideoCartography`
+- `tests/`, `tests/conftest.py`, `tests/integration/helpers.py`, `pyproject.toml` (`[tool.pytest.ini_options]`, `[tool.coverage.report]`) in `neuralVideoCartography`
 - `.github/workflows/ci.yml` in each of the three repositories
 - [`__tests__/`](https://github.com/KalashnikovKV/nvc-walk/tree/main/__tests__) in `nvc-walk`, `vite.config.ts` (coverage thresholds)
 - [`__tests__/`](https://github.com/KalashnikovKV/nvc-capture/tree/main/__tests__) in `nvc-capture`, `jest.config.js`, `jest.setup.js`
 - `docs/api/examples/README.md`, `phone-flow.sh`, `reviewer-flow.sh`
-- `docs/api/reference/openapi.json`, `redocly.yaml`, `tests/unit/test_api_docs.py`
+- `docs/api/reference/openapi.json`, `redocly.yaml`, `tests/contract/test_api_docs.py`
 - `deploy/monitoring/prometheus/alerts.test.yml`
 - `docs/backend.md`, `docs/database.md`, `docs/ci-cd.md`
 - pytest: https://docs.pytest.org/

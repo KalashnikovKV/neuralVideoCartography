@@ -70,7 +70,7 @@ The contract is generated, the explanation is written by hand and kept next to i
 | Alternative | Pros | Cons | Why Not Chosen |
 | ----------- | ---- | ---- | -------------- |
 | Hand-written OpenAPI YAML first | Full control of wording; design before code | A second copy of the truth: drifts from the routes; the code would need a test per field | The code is the truth: the reference is generated and a test keeps it equal |
-| GraphQL | One endpoint, typed schema, client picks fields | File upload and binary downloads are awkward; caching of polled lists is harder; no gain for 16 operations | The API is a few resource calls with file transfer; REST and OpenAPI fit |
+| GraphQL | One endpoint, typed schema, client picks fields | File upload and binary downloads are awkward; caching of polled lists is harder; no gain for 18 operations | The API is a few resource calls with file transfer; REST and OpenAPI fit |
 | Postman collection only | Easy to try calls | A tool-specific file, not a standard contract; no types for the browser client; hard to review in a diff | OpenAPI is the standard and Postman can import it |
 | Docusaurus or GitBook site | Search, navigation, versions | A site to build and host; a second toolchain for a small API; content still has to be written | Markdown in the repository is readable on GitHub; a site can be built from it later |
 | Redoc static site | Clean three-pane reference | Needs a build and hosting; adds nothing that Swagger UI and `endpoints.md` do not give | Not needed for a repository review |
@@ -132,7 +132,7 @@ src/nvc/service/
 ├── schemas.py              response models with descriptions and examples
 ├── apidoc.py               document() and page(): writes openapi.json and endpoints.md
 └── cli.py                  `nvc-service api-docs`, `nvc-service openapi`
-tests/unit/test_api_docs.py drift test, access table test, example validation
+tests/contract/test_api_docs.py drift test, access table test, example validation
 redocly.yaml                lint rules (Redocly recommended set)
 .github/workflows/ci.yml    job "API document": Redocly CLI 2.73.0 lint
 ```
@@ -147,7 +147,7 @@ redocly.yaml                lint rules (Redocly recommended set)
 | pydantic models | Field descriptions and `examples` in `schemas.py` |
 | `nvc-service api-docs` | Writes `reference/openapi.json` and `reference/endpoints.md` from the code, without a database, broker or cache |
 | Redocly CLI 2.73.0 | Lints the document in CI with the recommended rule set (`redocly.yaml`) |
-| pytest drift test | `tests/unit/test_api_docs.py`: committed files equal generated ones; every operation names its access; every error response except `422` has an example; model examples validate |
+| pytest drift test | `tests/contract/test_api_docs.py`: committed files equal generated ones; every operation names its access; every error response except `422` has an example; model examples validate |
 | Swagger UI | `/api/docs`, served only when `NVC_API_DOCS=1` |
 | Mermaid | Diagrams in Markdown, rendered by GitHub |
 
@@ -172,7 +172,7 @@ redocly.yaml                lint rules (Redocly recommended set)
 | Schemas | PascalCase | `Job`, `PairingStatus`, `BundleRejected` |
 | Examples | named by the situation | `missing_parts`, `not_a_zip`, `rate_limit`, `busy` |
 
-**Versioning approach:** `info.version` of the document (now `1.0.0`) follows Semantic
+**Versioning approach:** `info.version` of the document (now `1.1.0`) follows Semantic
 Versioning and is not part of the URL. See [concepts/versioning.md](concepts/versioning.md).
 
 **Formatting rules**
@@ -237,7 +237,7 @@ job state diagram, dependency map. The sign-in flows are told step by step in
 | 8 | Versioning strategy | ✅ | [concepts/versioning.md](concepts/versioning.md) |
 | 9 | Sequence diagrams, component diagrams, dependency maps, request-response lifecycles | ✅ | [architecture.md](architecture.md) |
 | 10 | Cross-service contract explanations (multi-service API) | ✅ | The API and the worker share a contract through the `jobs` table and the `builds` queue (a message carries only a job id): [architecture.md](architecture.md) |
-| 11 | API linting or schema validation | ✅ | Redocly CLI in CI; `tests/unit/test_api_docs.py` (drift, access table, example validation) |
+| 11 | API linting or schema validation | ✅ | Redocly CLI in CI; `tests/contract/test_api_docs.py` (drift, access table, example validation) |
 | 12 | Contract testing (for example Pact) | ❌ | No consumer-driven contracts. The nearest thing is the drift test and the generated TypeScript types in `nvc-walk` that fail to compile when the contract changes |
 | 13 | Auto-generated examples | ⚠️ | Error examples are generated from the code constants; model examples are written by hand and validated by a test; `examples/responses/` holds answers captured from the running service |
 | 14 | API mock server | ❌ | None. The real stack runs locally with one command |
@@ -263,5 +263,5 @@ job state diagram, dependency map. The sign-in flows are told step by step in
 - [OpenAPI Specification 3.1.0](https://spec.openapis.org/oas/v3.1.0)
 - [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110)
 - [Redocly CLI](https://redocly.com/docs/cli/), [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), [Semantic Versioning](https://semver.org/)
-- Code: `src/nvc/service/apidoc.py`, `src/nvc/service/api/openapi.py`, `tests/unit/test_api_docs.py`, `redocly.yaml`
+- Code: `src/nvc/service/apidoc.py`, `src/nvc/service/api/openapi.py`, `tests/contract/test_api_docs.py`, `redocly.yaml`
 - [../backend.md](../backend.md), [../VISION_AND_ARCHITECTURE.md](../VISION_AND_ARCHITECTURE.md)

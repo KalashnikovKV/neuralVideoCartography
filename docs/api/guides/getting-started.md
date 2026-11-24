@@ -7,9 +7,9 @@ depth); the service queues it, a worker builds a map package from it (`map.glb`,
 `collision.glb`, `manifest.json`, `bounds.json`, `report.json`), and the phone or a signed-in
 browser reads the status and downloads the files.
 
-- 16 operations over HTTP and JSON. The contract is [OpenAPI 3.1](../reference/openapi.json);
-  every endpoint of the JSON API is in [reference/endpoints.md](../reference/endpoints.md).
-  Two routes are outside the contract: see [Routes outside the contract](#routes-outside-the-contract).
+- 18 operations over HTTP. The contract is [OpenAPI 3.1](../reference/openapi.json); every
+  endpoint is in [reference/endpoints.md](../reference/endpoints.md), the two that are not JSON
+  calls included: see [The health check and the reviewer link](#the-health-check-and-the-reviewer-link).
 - There are no accounts. A phone registers once and gets a device key. A browser signs in with a
   QR code that the phone approves, with a one-time link of the team, or with the reviewer link.
 - Errors are `{"detail": "text"}`; see [concepts/errors.md](../concepts/errors.md).
@@ -49,10 +49,10 @@ curl -s $BASE/api/health
 
 Stop with `docker compose down`.
 
-## Routes outside the contract
+## The health check and the reviewer link
 
-Two routes are not part of the JSON API contract. They are not in `openapi.json` and not in
-`endpoints.md`.
+Two operations are not calls a client makes with JSON, but they are part of the contract and are
+in [`endpoints.md`](../reference/endpoints.md) like the others.
 
 | Route | What |
 | --- | --- |

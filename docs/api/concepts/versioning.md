@@ -3,7 +3,7 @@
 ## The contract version
 
 The version of the HTTP contract is `info.version` of
-[openapi.json](../reference/openapi.json): `1.0.0`. It is the constant `API_VERSION` in
+[openapi.json](../reference/openapi.json): `1.1.0`. It is the constant `API_VERSION` in
 `src/nvc/service/api/openapi.py`. It follows Semantic Versioning and is separate from the version
 of the Python package.
 
@@ -54,7 +54,7 @@ key".
 
 Two checks keep this honest:
 
-- The pytest job runs `tests/unit/test_api_docs.py`, which fails while the committed reference
+- The pytest job runs `tests/contract/test_api_docs.py`, which fails while the committed reference
   differs from what the code generates ("the API changed: run `nvc-service api-docs` and commit
   docs/api/reference").
 - The CI job "API document" lints `openapi.json` with Redocly CLI 2.73.0 using `redocly.yaml`.

@@ -28,7 +28,7 @@ from nvc.service.api.openapi import (
     TITLE,
     operation_id,
 )
-from nvc.service.api.routes import auth, devices, jobs, pairings, samples
+from nvc.service.api.routes import auth, devices, health, jobs, pairings, samples
 from nvc.service.api.routes.web import web_router
 from nvc.service.cache import DeviceKeys, JobLists, NoCache, RedisCache, redis_client
 from nvc.service.db import connect
@@ -95,7 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # an exception no route handled becomes a JSON 500 here.
     app.add_middleware(RequestContext)
 
-    for module in (devices, pairings, auth, jobs, samples):
+    for module in (devices, pairings, auth, jobs, samples, health):
         app.include_router(module.router)
 
     @app.get(METRICS_PATH, include_in_schema=False)

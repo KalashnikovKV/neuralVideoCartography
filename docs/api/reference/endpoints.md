@@ -1,4 +1,4 @@
-# NVC Maps API 1.0.0 — endpoint reference
+# NVC Maps API 1.1.0 — endpoint reference
 
 Generated from the code by `nvc-service api-docs`; do not edit by hand. The same content as [`openapi.json`](openapi.json) (OpenAPI 3.1.0), which Swagger UI shows at `/api/docs` when the service runs with `NVC_API_DOCS=1`.
 
@@ -14,6 +14,7 @@ Servers: `https://nvc-maps.polandcentral.cloudapp.azure.com` (Azure, switched on
   - [`POST /api/pairings/inspect`](#post-apipairingsinspect) — Inspect Pairing
   - [`POST /api/pairings/approve`](#post-apipairingsapprove) — Approve Pairing
   - [`POST /api/auth/redeem`](#post-apiauthredeem) — Redeem Login Link
+  - [`GET /t/{token}`](#get-ttoken) — Open Test Link
   - [`GET /api/session`](#get-apisession) — Session Info
   - [`DELETE /api/session`](#delete-apisession) — Sign Out
 - Computers
@@ -27,6 +28,8 @@ Servers: `https://nvc-maps.polandcentral.cloudapp.azure.com` (Azure, switched on
 - Samples
   - [`GET /api/samples`](#get-apisamples) — List Samples
   - [`POST /api/samples/{sample_id}/build`](#post-apisamplessample_idbuild) — Build Sample
+- Service
+  - [`GET /api/health`](#get-apihealth) — Health
 - [Data models](#data-models)
 
 ## Devices
@@ -379,6 +382,39 @@ Request body (`application/json`): [`RedeemLink`](#redeemlink).
 ```
 
 </details>
+
+<details><summary>429 rate limit</summary>
+
+```json
+{
+  "detail": "Too many requests. Try again in a few minutes."
+}
+```
+
+</details>
+
+### `GET /t/{token}`
+
+**Open Test Link** · `open_test_link`
+
+The reviewer link: a fresh workspace with the sample maps, removed after 7 days.
+
+A GET only creates an empty workspace for whoever opens it, so it is safe to follow. A
+browser that is already signed in keeps its session: a link on another site cannot sign
+it out of the phone's maps, and opening the link again keeps the reviewer's own builds.
+
+Access: open: no credentials.
+
+| Parameter | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `token` | path | string | yes | The token of the reviewer link, from `nvc-service test-link` |
+| `user-agent` | header | string \| null | no |  |
+
+| Status | Meaning | Body |
+| --- | --- | --- |
+| 303 | A browser redirect. `Location: /maps` with `Set-Cookie: nvc_session=…` for a new reviewer workspace (or without a cookie when the browser is signed in already, which keeps its session); `Location: /login?link=expired` when the link was replaced or revoked. | — |
+| 429 | Rate limit reached | [`Problem`](#problem) (`application/json`) |
+| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>429 rate limit</summary>
 
@@ -1095,6 +1131,34 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 
 </details>
 
+## Service
+
+Liveness for the container health check and the monitoring.
+
+### `GET /api/health`
+
+**Health** · `health`
+
+Liveness for the container health check: the API answers and the database is reachable.
+
+Not logged and not counted in the request metrics; a failure answers 500.
+
+Access: open: no credentials.
+
+| Status | Meaning | Body |
+| --- | --- | --- |
+| 200 | Successful Response | [`Health`](#health) (`application/json`) |
+
+<details><summary>200</summary>
+
+```json
+{
+  "status": "ok"
+}
+```
+
+</details>
+
 ## Data models
 
 ### Body_create_job
@@ -1161,6 +1225,22 @@ Example:
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `detail` | array of [`ValidationError`](#validationerror) | no |  |
+
+### Health
+
+The service answers and its database is reachable.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `status` | `"ok"` | yes | Always `ok`; any failure answers 500 instead |
+
+Example:
+
+```json
+{
+  "status": "ok"
+}
+```
 
 ### Job
 
