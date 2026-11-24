@@ -118,7 +118,7 @@ Tests that use the real Redis and RabbitMQ containers: `test_redis_keeps_answers
 `test_published_jobs_reach_a_worker_once_acknowledged` in `tests/unit/test_operations.py`. All
 tests that use the `client` or `database_url` fixture use the real PostgreSQL.
 
-**nvc-walk (Vitest, 178 tests):** 154 `it(` declarations in 33 test files, the rest come from
+**nvc-walk (Vitest, 178 tests):** 154 `it(` declarations in 31 test files, the rest come from
 `it.each`.
 
 | Kind | Declared | Files | What it checks |
@@ -133,7 +133,7 @@ tests that use the `client` or `database_url` fixture use the real PostgreSQL.
 
 The 3 physics tests are also counted in the 3D scene row.
 
-**nvc-capture (jest-expo, 209 tests):** 192 `it(` declarations in 51 test files, the rest come
+**nvc-capture (jest-expo, 209 tests):** 192 `it(` declarations in 43 test files, the rest come
 from `it.each`.
 
 | Kind | Declared | Files | What it checks |
@@ -233,8 +233,12 @@ and the failure of a service. They do not replace the code under test.
 | `nvc-walk` | `coverage/index.html` | `web-coverage-<sha>` | Test counts and coverage |
 | `nvc-capture` | `coverage/lcov-report/index.html` | `coverage` (the folder `coverage/`) | Test counts and coverage |
 
-The HTML reports in the job service and web client artifacts are added in the latest change of
-the workflows. The numbers are also printed to the log of every run (`--cov-report=term`, the
+Every CI run keeps these artifacts for 30 days. They are on the Actions pages of the
+repositories:
+[neuralVideoCartography](https://github.com/KalashnikovKV/neuralVideoCartography/actions/workflows/ci.yml),
+[nvc-walk](https://github.com/KalashnikovKV/nvc-walk/actions/workflows/ci.yml),
+[nvc-capture](https://github.com/KalashnikovKV/nvc-capture/actions/workflows/ci.yml).
+The numbers are also printed to the log of every run (`--cov-report=term`, the
 `text` reporter, the `text` and `lcov` reporters of Jest).
 
 ### CI and quality gates
@@ -254,7 +258,7 @@ failing lint or coverage below the threshold fails the job.
 | Reports | junit, coverage XML, HTML | coverage HTML | `reports/jest.json`, coverage |
 
 Job order in the job service: `Lint` then `Test`, then `Docker image` after `Test` and `API
-document`. In the phone app: `Lint`, `Test`, `Bundle`, `iOS`. The dependency audit of the job
+document`. In the phone app: `Lint`, `Test`, `Bundle`, `iOS`, `Publish`. The dependency audit of the job
 service runs inside `Test`, before pytest. The deploy script `deploy/azure/server.sh` refuses
 to deploy a commit without a green CI run (`docs/ci-cd.md`).
 
@@ -364,8 +368,8 @@ testing of the service rules, a load script for the API.
 
 - `tests/`, `tests/conftest.py`, `tests/unit/helpers.py`, `pyproject.toml` (`[tool.pytest.ini_options]`, `[tool.coverage.report]`) in `neuralVideoCartography`
 - `.github/workflows/ci.yml` in each of the three repositories
-- `/Users/kirill_kalashnikov/Projects/nvc-walk/__tests__/`, `vite.config.ts` (coverage thresholds)
-- `/Users/kirill_kalashnikov/Projects/nvc-capture/__tests__/`, `jest.config.js`, `jest.setup.js`
+- [`__tests__/`](https://github.com/KalashnikovKV/nvc-walk/tree/main/__tests__) in `nvc-walk`, `vite.config.ts` (coverage thresholds)
+- [`__tests__/`](https://github.com/KalashnikovKV/nvc-capture/tree/main/__tests__) in `nvc-capture`, `jest.config.js`, `jest.setup.js`
 - `docs/api/examples/README.md`, `phone-flow.sh`, `reviewer-flow.sh`
 - `docs/api/reference/openapi.json`, `redocly.yaml`, `tests/unit/test_api_docs.py`
 - `deploy/monitoring/prometheus/alerts.test.yml`

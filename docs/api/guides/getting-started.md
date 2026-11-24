@@ -8,7 +8,8 @@ depth); the service queues it, a worker builds a map package from it (`map.glb`,
 browser reads the status and downloads the files.
 
 - 16 operations over HTTP and JSON. The contract is [OpenAPI 3.1](../reference/openapi.json);
-  every endpoint is in [reference/endpoints.md](../reference/endpoints.md).
+  every endpoint of the JSON API is in [reference/endpoints.md](../reference/endpoints.md).
+  Two routes are outside the contract: see [Routes outside the contract](#routes-outside-the-contract).
 - There are no accounts. A phone registers once and gets a device key. A browser signs in with a
   QR code that the phone approves, with a one-time link of the team, or with the reviewer link.
 - Errors are `{"detail": "text"}`; see [concepts/errors.md](../concepts/errors.md).
@@ -47,6 +48,16 @@ curl -s $BASE/api/health
 ```
 
 Stop with `docker compose down`.
+
+## Routes outside the contract
+
+Two routes are not part of the JSON API contract. They are not in `openapi.json` and not in
+`endpoints.md`.
+
+| Route | What |
+| --- | --- |
+| `GET /api/health` | Liveness check, used by the container health check. Answers `{"status":"ok"}`. |
+| `GET /t/{token}` | The reviewer link. A browser route, not JSON: it answers 303 and redirects to `/maps` with a session cookie, or to `/login?link=expired` when the link is unknown or expired. |
 
 ## Get a credential
 

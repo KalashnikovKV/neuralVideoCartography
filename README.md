@@ -26,22 +26,34 @@ holds the Python pipeline that turns the capture into a game-engine map package 
 ### Run the project
 
 ```bash
+git clone https://github.com/KalashnikovKV/neuralVideoCartography.git
+git clone https://github.com/KalashnikovKV/nvc-walk.git   # side by side: compose.yaml builds the web client from ../nvc-walk
+cd neuralVideoCartography
 cp .env.example .env              # fill in the passwords (any values for a local run)
 docker compose up --build         # PostgreSQL, migrations, API, worker, RabbitMQ, Redis, web client
 open http://localhost:8000        # the web client; Swagger UI at http://localhost:8000/api/docs
 docs/api/examples/phone-flow.sh <capture.zip>   # what the phone does: register, upload, wait, download
 ```
 
+A fresh local stack has no maps and no sample captures. To try the API end to end, run
+`docs/api/examples/phone-flow.sh <capture.zip>` with a capture recorded by the NVC Capture app,
+or use the live server (the link is sent with the submission). Links for the team and for
+reviewers are made inside the container: `docker compose exec api nvc-service test-link`.
+
 ### Tests and coverage
 
 ```bash
-source .venv/bin/activate                                    # pip install -e ".[service,worker,dev]"
+python3.12 -m venv .venv && source .venv/bin/activate        # once
+pip install -e ".[service,worker,dev]"                       # once
 docker compose --profile test up -d db-test redis-test rabbitmq-test
 NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres \
 NVC_TEST_REDIS_URL=redis://127.0.0.1:56379/0 \
 NVC_TEST_RABBITMQ_URL=amqp://test:test@127.0.0.1:55672/%2F \
 pytest --cov --cov-report=term --cov-report=html           # HTML report: htmlcov/index.html
 ```
+
+Without the three test containers the service tests are skipped locally (in CI they fail on
+purpose, so a missing container cannot pass unnoticed).
 
 252 tests (unit, integration against real PostgreSQL, Redis and RabbitMQ, API through FastAPI,
 contract test of the OpenAPI document), 83 % of `src/nvc` covered; the build fails below 70 %.
@@ -54,7 +66,7 @@ Design notes: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md).
 ## Service (API + worker)
 
 `nvc.service` wraps the pipeline in a job service for the phone and the browser client
-([nvc-walk](../nvc-walk)): upload a capture bundle (zip), queue, build, report, walk, download.
+([nvc-walk](https://github.com/KalashnikovKV/nvc-walk)): upload a capture bundle (zip), queue, build, report, walk, download.
 No accounts: the phone registers a device key (`POST /api/devices`, kept in the iOS Keychain)
 and uploads captures with it. A computer signs in with the phone: the login page shows a QR code
 and an 8-character code (`POST /api/pairings`, valid 2 minutes); the phone scans or types it, sees
@@ -67,7 +79,7 @@ with `NVC_API_DOCS=1` (off by default).
 
 ```bash
 cp .env.example .env                              # once: four database passwords (git ignores .env)
-docker compose up --build                         # Postgres → migrations → API + worker + web client (../nvc-walk) → http://localhost:8000
+docker compose up --build                         # Postgres → migrations → API + worker + web client (nvc-walk, cloned next to this repository) → http://localhost:8000
 docker compose exec api nvc-service test-link     # issue / replace the reviewer link (ends open reviewer sessions)
 docker compose exec api nvc-service add-reference /data/S1.zip --label "S1 · Pillow on a sofa" --note "What the reviewer should expect"
 docker compose exec api nvc-service login-link    # one-time browser link for the service team
@@ -88,7 +100,7 @@ coordinates (`capture_to_map_offset_m` in the manifest), so the client can draw 
 same spot.
 
 The service runs on PostgreSQL only (roles, triggers and views), so it runs in Docker.
-For client work, `npm run dev` in `../nvc-walk` proxies `/api`, `/auth`, `/t/` to port 8000.
+For client work, `npm run dev` in the nvc-walk repository proxies `/api` and `/t/` to port 8000.
 
 Storage is `LocalStore` on a volume; Supabase Storage replaces it later with a store of the
 same methods, and a hosted PostgreSQL takes the same migrations via `NVC_DATABASE_URL`.
@@ -141,24 +153,17 @@ alembic -c db/alembic.ini revision -m "change"    # new migration from the templ
 ```
 
 A database volume from before the roles existed is not migrated: `docker compose down -v` once.
-Tests of the service and the schema need a disposable Postgres:
-
-```bash
-docker compose --profile test up -d db-test redis-test rabbitmq-test
-NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres \
-NVC_TEST_REDIS_URL=redis://127.0.0.1:56379/0 \
-NVC_TEST_RABBITMQ_URL=amqp://test:test@127.0.0.1:55672/%2F pytest
-```
+Tests of the service and the schema need disposable containers: see *Tests and coverage* above.
 
 ## Install
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e ".[full,dev]"
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -e ".[service,worker,dev]"   # the service, the pipeline and their tests
+pip install -e ".[full]"                 # only for the optional monocular depth model
 ```
 
-> Full reconstruction needs `[full]` (OpenCV, Open3D, PyTorch, Transformers).  
+> The optional monocular depth model needs `[full]` (OpenCV, Open3D, PyTorch, Transformers).  
 > **Primary depth:** metric LiDAR from the bundle (`metric_depth_fusion`) — required for acceptance.  
 > **Fallback:** Depth Anything V2 Small only when monocular mode is selected in config (case S3; not acceptance).
 
@@ -272,8 +277,5 @@ Custom depth-model training, photoreal textures, full game, mandatory Unreal dem
 
 ## Tests
 
-```bash
-pytest                      # pipeline tests; service tests need db-test (see above)
-pytest --cov                # with coverage: fails under 70 % (pyproject.toml), as in CI
-pip-audit --skip-editable   # known advisories in the installed dependencies, as in CI
-```
+The full block is in *Tests and coverage* above. Extra check, as in CI:
+`pip-audit --skip-editable` (known advisories in the installed dependencies).
