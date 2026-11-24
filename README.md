@@ -1,18 +1,55 @@
 # neuralVideoCartography
 
-Core of **A System for Creating 3D Game Maps from Video**: a Python pipeline that turns a phone capture bundle into a game-engine map package.
+[![CI](https://github.com/KalashnikovKV/neuralVideoCartography/actions/workflows/ci.yml/badge.svg)](https://github.com/KalashnikovKV/neuralVideoCartography/actions/workflows/ci.yml)
 
-**Canonical requirements** (Russian diploma docs): blueprint + technical specification for the full system (mobile capture → server build → browser walk). This repository is the **map-building core**; the capture app lives in [nvc-capture](https://github.com/KalashnikovKV/nvc-capture).
+Core of **NVC Maps — a system for creating 3D game maps from video**. A phone records a place
+([nvc-capture](https://github.com/KalashnikovKV/nvc-capture), iPhone with LiDAR); this repository
+holds the Python pipeline that turns the capture into a game-engine map package (`map.glb`,
+`collision.glb`, `manifest.json`, `bounds.json`, `report.json`) and the job service around it
+(FastAPI API, build worker, PostgreSQL, RabbitMQ, Redis, monitoring); the browser client is
+[nvc-walk](https://github.com/KalashnikovKV/nvc-walk). Live: https://nvc-maps.polandcentral.cloudapp.azure.com
+(switched on for review periods).
 
-Docs: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md)
+## For reviewers
 
-## Role in the system
+| Criterion | Document | Quick check |
+| --- | --- | --- |
+| API documentation | [docs/api/README.md](docs/api/README.md) — strategy, structure, checklist; [reference/openapi.json](docs/api/reference/openapi.json) (OpenAPI 3.1, linted by Redocly in CI) and [reference/endpoints.md](docs/api/reference/endpoints.md) (every endpoint with requests, responses, status codes, errors, data models); [Getting started](docs/api/guides/getting-started.md), tutorials in [guides/](docs/api/guides/), concepts in [concepts/](docs/api/concepts/), runnable [examples/](docs/api/examples/) with real answers | Swagger UI at `/api/docs` of the running service (local: http://localhost:8000/api/docs) |
+| Automated tests | [docs/testing.md](docs/testing.md) — strategy, kinds of tests in all three repositories, how to run, coverage | see *Tests and coverage* below |
+| Back-end | [docs/backend.md](docs/backend.md) | |
+| Database | [docs/database.md](docs/database.md), [schema diagram](docs/database-schema.png) | |
+| CI/CD | [docs/ci-cd.md](docs/ci-cd.md) | Actions tab: CI on every push |
+| Cloud | [docs/cloud.md](docs/cloud.md), [deploy/azure/main.bicep](deploy/azure/main.bicep) | |
+| Refined UX | [docs/ux/NVC-Maps-UX-Specification.pdf](docs/ux/NVC-Maps-UX-Specification.pdf) | |
+| Front-end | in [nvc-walk](https://github.com/KalashnikovKV/nvc-walk): `docs/frontend.md` | |
 
-| Stage | What exists here |
-|-------|------------------|
-| **Before diploma (now)** | Local CLI / Python API: bundle → five-file package. Poses required. LiDAR primary; monocular only if enabled in config. Geometry stays in **sensor meters** (centered, not rescaled). No cloud upload, no browser viewer in this repo. |
-| **During diploma (planned)** | Same pipeline runs inside a **worker container** behind FastAPI + job queue. PostgreSQL + object storage hold jobs and packages. React SPA: upload, job list/status filter, report, walk on `collision.glb` with a source frame beside the mesh. OpenAPI 3, secret-free image, CI (≥70% business-logic coverage), public URL, Terraform. |
-| **After diploma** | Direct upload from phone; Android in acceptance; textures / LOD / custom depth model. Full game and mandatory Unreal demo stay **out of scope**. |
+### Run the project
+
+```bash
+cp .env.example .env              # fill in the passwords (any values for a local run)
+docker compose up --build         # PostgreSQL, migrations, API, worker, RabbitMQ, Redis, web client
+open http://localhost:8000        # the web client; Swagger UI at http://localhost:8000/api/docs
+docs/api/examples/phone-flow.sh <capture.zip>   # what the phone does: register, upload, wait, download
+```
+
+### Tests and coverage
+
+```bash
+source .venv/bin/activate                                    # pip install -e ".[service,worker,dev]"
+docker compose --profile test up -d db-test redis-test rabbitmq-test
+NVC_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/postgres \
+NVC_TEST_REDIS_URL=redis://127.0.0.1:56379/0 \
+NVC_TEST_RABBITMQ_URL=amqp://test:test@127.0.0.1:55672/%2F \
+pytest --cov --cov-report=term --cov-report=html           # HTML report: htmlcov/index.html
+```
+
+252 tests (unit, integration against real PostgreSQL, Redis and RabbitMQ, API through FastAPI,
+contract test of the OpenAPI document), 83 % of `src/nvc` covered; the build fails below 70 %.
+Every CI run keeps `reports/junit.xml`, `reports/coverage.xml` and the HTML report
+`reports/htmlcov/` in the `service-<commit>` artifact and writes the counts to the run summary.
+The web client (178 tests, 100 %) and the phone app (209 tests, 93 %) run theirs in their own CI.
+
+Design notes: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md).
 
 ## Service (API + worker)
 
