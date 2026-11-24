@@ -20,7 +20,9 @@ class DepthEstimator:
         self, bgr: np.ndarray, *, max_width: int = 518, normalize: bool = True
     ) -> np.ndarray:
         import cv2
-        import torch
+
+        # The monocular depth model is the optional extra [full]; CI installs without it.
+        import torch  # pyright: ignore[reportMissingImports]
 
         processor, model, device = self._ensure_loaded()
 
@@ -54,8 +56,12 @@ class DepthEstimator:
         if self._processor is not None and self._model is not None:
             return self._processor, self._model, self._device
 
-        import torch
-        from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+        # The monocular depth model is the optional extra [full]; CI installs without it.
+        import torch  # pyright: ignore[reportMissingImports]
+        from transformers import (  # pyright: ignore[reportMissingImports]
+            AutoImageProcessor,
+            AutoModelForDepthEstimation,
+        )
 
         if torch.cuda.is_available():
             device = torch.device("cuda")
