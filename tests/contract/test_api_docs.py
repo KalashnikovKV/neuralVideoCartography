@@ -71,7 +71,7 @@ def test_every_operation_is_tagged_summarised_and_has_its_errors(spec: dict[str,
         if any("deviceKey" in requirement for requirement in op["security"]):
             assert "401" in op["responses"], name
         for status, response in op["responses"].items():
-            if status.startswith(("4", "5")) and status != "422":
+            if status.startswith(("4", "5")):
                 media = response["content"]["application/json"]
                 assert media.get("examples") or media.get("example"), (name, status)
 
@@ -88,3 +88,19 @@ def test_the_examples_of_a_model_are_valid_answers(model: type[BaseModel]) -> No
     examples = model.model_json_schema().get("examples", [])
     for example in examples:
         assert model.model_validate(example).model_dump(mode="json", exclude_unset=True) == example
+
+
+def test_a_validation_error_is_documented_only_where_a_request_can_fail_it(
+    spec: dict[str, Any],
+) -> None:
+    # Free-text parameters cannot fail validation; numbers, the status filter and bodies can.
+    can_fail = {name for name, op in _operations(spec).items() if "422" in op["responses"]}
+    assert can_fail == {
+        "inspect_pairing",
+        "approve_pairing",
+        "disconnect_computer",
+        "redeem_login_link",
+        "create_job",
+        "list_jobs",
+        "build_sample",
+    }

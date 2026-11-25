@@ -18,6 +18,7 @@ from nvc.service.api.context import (
     caller,
     client_ip,
     context,
+    invalid,
     problem,
 )
 from nvc.service.domain import pairing
@@ -35,6 +36,14 @@ SPENT_LINK = "This sign-in link has already been used or has expired."
     responses={
         410: problem("Link spent or expired", spent=SPENT_LINK),
         **TOO_MANY,
+        **invalid(
+            no_token={
+                "type": "missing",
+                "loc": ["body", "token"],
+                "msg": "Field required",
+                "input": {},
+            }
+        ),
     },
     openapi_extra=OPEN,
 )

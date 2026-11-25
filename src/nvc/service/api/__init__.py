@@ -26,6 +26,7 @@ from nvc.service.api.openapi import (
     SUMMARY,
     TAGS,
     TITLE,
+    drop_impossible_validation_errors,
     operation_id,
 )
 from nvc.service.api.routes import auth, devices, health, jobs, pairings, samples
@@ -97,6 +98,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     for module in (devices, pairings, auth, jobs, samples, health):
         app.include_router(module.router)
+    drop_impossible_validation_errors(app)
 
     @app.get(METRICS_PATH, include_in_schema=False)
     def metrics() -> Response:

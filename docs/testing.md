@@ -7,10 +7,10 @@ document describes the tests as they are on disk. Numbers were measured on 2026-
 
 | Repository | Tests | Coverage | Threshold that fails the build | Tool |
 | --- | --- | --- | --- | --- |
-| `neuralVideoCartography` | 270 | 88.0 % of `src/nvc` (CI run) | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
+| `neuralVideoCartography` | 272 | 88.0 % of `src/nvc` (CI run) | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
 | `nvc-walk` | 180 (178 Vitest + 2 browser end-to-end) | 100 % statements, branches, functions, lines | 100 % (`vite.config.ts`) | Vitest, React Testing Library, jsdom; Playwright |
 | `nvc-capture` | 249 | 98.2 % lines, 91.5 % branches | 70 % (`jest.config.js`) | jest-expo, React Native Testing Library, fast-check |
-| Total | 699 | | | |
+| Total | 701 | | | |
 
 ## Architecture Decision Record
 
@@ -76,7 +76,7 @@ CI on every push and pull request:
 **Positive:**
 
 - The tests found real defects (see Implementation Details, section "What the tests found").
-- A refactor of the pipeline can be checked: 270 tests, among them a whole LiDAR build of a
+- A refactor of the pipeline can be checked: 272 tests, among them a whole LiDAR build of a
   synthetic capture, plus the byte comparison on real captures made on the developer machine.
 - A change of the API without a new reference fails in CI.
 - The database roles, triggers, views and migrations (down and up again) are tested on the
@@ -98,17 +98,17 @@ CI on every push and pull request:
 
 ### The test pyramid per repository
 
-Counts come from the runners (270, 178 + 2 end-to-end, and 249 in total). The per-file counts below come from
+Counts come from the runners (272, 178 + 2 end-to-end, and 249 in total). The per-file counts below come from
 reading the test files; a file that uses `parametrize` or `it.each` runs more cases than it
 declares, so the per-kind rows may differ from the totals by that expansion. Where this
 happens the row says so.
 
-**neuralVideoCartography (pytest, 270 tests):**
+**neuralVideoCartography (pytest, 272 tests):**
 
 | Kind | Count | Files | What it checks |
 | --- | --- | --- | --- |
-| Integration: API, auth, database, queue, cache (`tests/integration/`) | 121 | `test_service.py` 49, `test_operations.py` 20, `test_worker_builds.py` 19, `test_database.py` 14, `test_storage_uploads.py` 11, `test_cli_and_web.py` 8 | Endpoints through `TestClient` with real PostgreSQL; device key, session cookie, phone-only 403, owner isolation 404; upload limits; worker success, failure, timeout, stale-job retry; RabbitMQ publish, acknowledge and redelivery; Redis cache and shared rate limit; migrations down and up, roles, privilege matrix, status trigger, purge, erasure, a phone deleting its map (only its own, not while it is built, with every file); the team's commands (erasure by e-mail, purge, login and test links); the web client never served from outside its folder |
-| Contract (`tests/contract/`) | 18 | `test_api_docs.py` | OpenAPI document equals the code; every operation names who may call it; examples validate against the models (parametrised). Redocly lint runs in CI as the job `API document` |
+| Integration: API, auth, database, queue, cache (`tests/integration/`) | 122 | `test_service.py` 49, `test_operations.py` 20, `test_worker_builds.py` 19, `test_database.py` 14, `test_storage_uploads.py` 11, `test_cli_and_web.py` 8, `test_api_examples.py` 1 | Endpoints through `TestClient` with real PostgreSQL; device key, session cookie, phone-only 403, owner isolation 404; upload limits; worker success, failure, timeout, stale-job retry; RabbitMQ publish, acknowledge and redelivery; Redis cache and shared rate limit; migrations down and up, roles, privilege matrix, status trigger, purge, erasure, a phone deleting its map (only its own, not while it is built, with every file); the team's commands (erasure by e-mail, purge, login and test links); the web client never served from outside its folder |
+| Contract (`tests/contract/`) | 19 | `test_api_docs.py` | OpenAPI document equals the code; every operation names who may call it; examples validate against the models (parametrised). Redocly lint runs in CI as the job `API document` |
 | Unit and pipeline (`tests/unit/`) | 131 | `test_lidar_build.py`, `test_meshing.py`, `test_tsdf.py`, `test_fusion.py`, `test_zone_crop.py`, `test_quality_criteria.py`, `test_metadata.py`, `test_metadata_baseline.py`, `test_depth_bundle.py`, `test_depth_inpaint.py`, `test_floater_cleanup.py`, `test_gap_bridge.py`, `test_simplify_mesh.py`, `test_center_mesh.py`, `test_unification.py`, `test_frames.py`, `test_poses.py`, `test_capture_frame.py`, `test_capture_errors.py`, `test_export_writer.py`, `test_pipeline.py`, `test_cli_extended.py`, `test_platform_baseline.py` | Each step of the capture-to-map pipeline on small synthetic data; the whole LiDAR build of a synthetic capture of a known scene (a box on a floor, depth ray-cast from ARKit poses) with both TSDF paths, checked against the scene; quality rules; refusal of broken captures with a named reason; the command line |
 | End-to-end | 0 through the service in the suite | | The pipeline runs end to end in `test_lidar_build.py`; the service flows are scripted, see below |
 | Property-based, snapshot, mutation, load | 0 | | Not used in this repository |
@@ -169,7 +169,7 @@ neuralVideoCartography/
 │   ├── conftest.py            # fixtures: PostgreSQL, Redis, RabbitMQ, settings, TestClient
 │   ├── fixtures/metadata/     # four capture metadata files (JSON)
 │   ├── unit/                  # pipeline and pure logic, no services: 23 files, 131 tests
-│   ├── integration/           # the service on real PostgreSQL, Redis and RabbitMQ: 6 files, 121 tests
+│   ├── integration/           # the service on real PostgreSQL, Redis and RabbitMQ: 7 files, 122 tests
 │   │   └── helpers.py         # MemoryCache, next_queued (shared test doubles)
 │   └── contract/              # the API document equals the code: test_api_docs.py, 18 tests
 nvc-walk/
@@ -290,7 +290,7 @@ badge at the top of each README.
 | Finding | How it was found | Result |
 | --- | --- | --- |
 | A flaky service test | The test zips carried the current time in their entries, so the same capture could give different bytes | Fixed zip dates, commit `98c5360` in `neuralVideoCartography` (`bundle_bytes` in `tests/integration/test_service.py`) |
-| Pipeline changes shifting the output | A byte-for-byte comparison of the built map on four real captures (S1, R1, R2 build; N1 fails with `bad_poses`), run by hand on the developer machine | Refactors of the pipeline were checked against it. The captures and baseline are not in the repository |
+| Pipeline changes shifting the output | A byte-for-byte comparison of the built map on three real captures (S1 and S2 build; N1 fails with `bad_poses`), run by hand on the developer machine | Refactors of the pipeline were checked against it. The captures and baseline are not in the repository |
 | The API reference drifting from the code | `test_the_committed_reference_is_what_the_code_generates` | The reference is regenerated with the code; the test fails otherwise |
 | The browser-built Rapier `.wasm` problem | Found first by hand in a real browser, not by any unit test | Led to the browser end-to-end test; re-introducing the bug makes `e2e/flows.e2e.ts` fail (checked) |
 
@@ -320,7 +320,7 @@ badge at the top of each README.
 | 1 | Structured, documented test setup; core business logic validated | ✅ | This document; `tests/`, `__tests__/` in each repository |
 | 2 | At least 70 % coverage, with numbers and a report | ✅ | 88.0 %, 100 %, 98.2 % lines; HTML reports and CI artifacts above |
 | 3 | Unit tests in isolation, FIRST principles, common and edge cases | ✅ | 131 pipeline tests in `tests/unit/`; `__tests__/data/`, `__tests__/utils/` in the clients. Edge cases: `test_capture_errors.py`, `captureZone.property.test.ts`. Time and database are controlled, tests are independent and self-validating |
-| 4 | Integration tests: API, database, auth, configuration | ✅ | 121 tests in `test_service.py`, `test_database.py`, `test_operations.py`, `test_worker_builds.py`, `test_storage_uploads.py`, `test_cli_and_web.py`; the real PostgreSQL, not in-memory. Configuration: `test_demo_data_is_refused_on_a_real_address`, `test_the_build_gets_no_service_settings`, Alertmanager and Prometheus config checks in CI |
+| 4 | Integration tests: API, database, auth, configuration | ✅ | 122 tests in `test_service.py`, `test_database.py`, `test_operations.py`, `test_worker_builds.py`, `test_storage_uploads.py`, `test_cli_and_web.py`; the real PostgreSQL, not in-memory. Configuration: `test_demo_data_is_refused_on_a_real_address`, `test_the_build_gets_no_service_settings`, Alertmanager and Prometheus config checks in CI |
 | 5 | UI layer tests (component tests and/or end-to-end) | ✅ | 41 screen and 19 component tests in `nvc-walk` plus 2 Playwright end-to-end tests in a real browser; 21 screen and 30 component tests in `nvc-capture` |
 | 6 | All tests run in CI; results visible | ✅ | `.github/workflows/ci.yml` in each repository; job summaries with counts and coverage; junit and coverage artifacts |
 | 7 | Strategy described: types, tools, local run, gaps with justification | ✅ | This document |
@@ -347,7 +347,7 @@ badge at the top of each README.
 | CI/CD | Tests not run in CI or failures ignored | Not present | All three pipelines run all tests on every push and pull request and fail on any failure |
 | Documentation | Missing strategy or unclear instructions | Not present | This document, with exact commands |
 | Stability | Flaky or unstable tests | Not present | One flaky test was found and fixed (`98c5360`). Tests use fixed zip dates, an injected clock and a database per test |
-| Architecture | No integration tests or no checks of critical flows | Not present | 121 integration tests; the upload, queue, worker and package flow is covered in `test_service.py`. Browser flows are not covered end to end |
+| Architecture | No integration tests or no checks of critical flows | Not present | 122 integration tests; the upload, queue, worker and package flow is covered in `test_service.py`. Browser flows are not covered end to end |
 | Logic | Hardcoded outputs or tests that do not validate logic | Not present | Tests run the real code on real data; the byte-identity test compares two real code paths (`test_a_cached_job_list_is_byte_identical_to_fastapis_own_answer`) |
 | Code use | Inappropriate mocking or coupling to implementation | Not present, a risk | Databases, queue and cache are real. Mocks are used for the native module, the file system and for forcing failures. Some worker tests fake the child process (`fake_run`) |
 
@@ -356,7 +356,7 @@ badge at the top of each README.
 | Limitation | Impact | Potential Solution |
 | --- | --- | --- |
 | Browser end-to-end tests use recorded service answers | A change on the service side reaches them only through the contract test | One run against the compose stack before a release |
-| The real-capture byte regression (S1, R1, R2, N1) is a local check, not in the repository or CI | A pipeline change is checked only when the developer runs it; the captures are not versioned | Commit small captures or hashes of their output as a test fixture, one baseline per platform |
+| The real-capture byte regression (S1, S2, N1) is a local check, not in the repository or CI | A pipeline change is checked only when the developer runs it; the captures are not versioned | Commit small captures or hashes of their output as a test fixture, one baseline per platform |
 | Linux and macOS produce different map bytes (floating point) | A byte baseline holds for one platform only | Keep one baseline per platform, or compare with a tolerance |
 | No mutation testing | A test that runs code but asserts little would not be noticed | mutmut on the service rules, Stryker on the web client |
 | No load or performance tests | Throughput and the memory use of parallel builds are not measured | A k6 script against the compose stack for the HTTP layer; a separate measurement of the build |

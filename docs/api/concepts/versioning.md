@@ -3,7 +3,7 @@
 ## The contract version
 
 The version of the HTTP contract is `info.version` of
-[openapi.json](../reference/openapi.json): `1.2.0`. It is the constant `API_VERSION` in
+[openapi.json](../reference/openapi.json): `1.2.1`. It is the constant `API_VERSION` in
 `src/nvc/service/api/openapi.py`. It follows Semantic Versioning and is separate from the version
 of the Python package.
 

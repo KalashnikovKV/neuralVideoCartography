@@ -1,4 +1,4 @@
-# NVC Maps API 1.2.0 — endpoint reference
+# NVC Maps API 1.2.1 — endpoint reference
 
 Generated from the code by `nvc-service api-docs`; do not edit by hand. The same content as [`openapi.json`](openapi.json) (OpenAPI 3.1.0), which Swagger UI shows at `/api/docs` when the service runs with `NVC_API_DOCS=1`.
 
@@ -96,7 +96,6 @@ Access: open: no credentials.
 | --- | --- | --- |
 | 201 | Successful Response | [`Pairing`](#pairing) (`application/json`) |
 | 429 | Rate limit reached | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>201</summary>
 
@@ -166,10 +165,10 @@ Request body (`application/json`): [`PairingKey`](#pairingkey).
 | 200 | Successful Response | [`PairingRequest`](#pairingrequest) (`application/json`) |
 | 400 | Neither or both of qr and code, or not an NVC Maps code | [`Problem`](#problem) (`application/json`) |
 | 404 | No computer waits with this code | [`Problem`](#problem) (`application/json`) |
+| 422 | The request does not match the schema | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 | 401 | No session and no device key | [`Problem`](#problem) (`application/json`) |
 | 403 | A browser session called an operation of the phone app | [`Problem`](#problem) (`application/json`) |
 | 429 | Rate limit reached | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>200</summary>
 
@@ -217,6 +216,49 @@ Request body (`application/json`): [`PairingKey`](#pairingkey).
 ```json
 {
   "detail": "This code is wrong or has expired. Refresh the page on the computer and try again."
+}
+```
+
+</details>
+
+<details><summary>422 not a string</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "string_type",
+      "loc": [
+        "body",
+        "qr"
+      ],
+      "msg": "Input should be a valid string",
+      "input": 5
+    }
+  ]
+}
+```
+
+</details>
+
+<details><summary>422 not json</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "json_invalid",
+      "loc": [
+        "body",
+        0
+      ],
+      "msg": "JSON decode error",
+      "input": {},
+      "ctx": {
+        "error": "Expecting value"
+      }
+    }
+  ]
 }
 ```
 
@@ -273,10 +315,10 @@ Request body (`application/json`): [`PairingKey`](#pairingkey).
 | 204 | Successful Response | — |
 | 400 | Neither or both of qr and code, or not an NVC Maps code | [`Problem`](#problem) (`application/json`) |
 | 404 | No computer waits with this code | [`Problem`](#problem) (`application/json`) |
+| 422 | The request does not match the schema | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 | 401 | No session and no device key | [`Problem`](#problem) (`application/json`) |
 | 403 | A browser session called an operation of the phone app | [`Problem`](#problem) (`application/json`) |
 | 429 | Rate limit reached | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>400 neither</summary>
 
@@ -313,6 +355,49 @@ Request body (`application/json`): [`PairingKey`](#pairingkey).
 ```json
 {
   "detail": "This code is wrong or has expired. Refresh the page on the computer and try again."
+}
+```
+
+</details>
+
+<details><summary>422 not a string</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "string_type",
+      "loc": [
+        "body",
+        "qr"
+      ],
+      "msg": "Input should be a valid string",
+      "input": 5
+    }
+  ]
+}
+```
+
+</details>
+
+<details><summary>422 not json</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "json_invalid",
+      "loc": [
+        "body",
+        0
+      ],
+      "msg": "JSON decode error",
+      "input": {},
+      "ctx": {
+        "error": "Expecting value"
+      }
+    }
+  ]
 }
 ```
 
@@ -372,7 +457,7 @@ Request body (`application/json`): [`RedeemLink`](#redeemlink).
 | 204 | Successful Response | — |
 | 410 | Link spent or expired | [`Problem`](#problem) (`application/json`) |
 | 429 | Rate limit reached | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
+| 422 | The request does not match the schema | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>410 spent</summary>
 
@@ -389,6 +474,26 @@ Request body (`application/json`): [`RedeemLink`](#redeemlink).
 ```json
 {
   "detail": "Too many requests. Try again in a few minutes."
+}
+```
+
+</details>
+
+<details><summary>422 no token</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "missing",
+      "loc": [
+        "body",
+        "token"
+      ],
+      "msg": "Field required",
+      "input": {}
+    }
+  ]
 }
 ```
 
@@ -415,7 +520,6 @@ Access: open: no credentials.
 | --- | --- | --- |
 | 303 | A browser redirect. `Location: /maps` with `Set-Cookie: nvc_session=…` for a new reviewer workspace (or without a cookie when the browser is signed in already, which keeps its session); `Location: /login?link=expired` when the link was replaced or revoked. | — |
 | 429 | Rate limit reached | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>429 rate limit</summary>
 
@@ -544,7 +648,7 @@ Access: deviceKey (`Authorization: Bearer <device key>`).
 | 401 | No session and no device key | [`Problem`](#problem) (`application/json`) |
 | 403 | A browser session called an operation of the phone app | [`Problem`](#problem) (`application/json`) |
 | 404 | No such computer for this phone | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
+| 422 | The request does not match the schema | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>401 not signed in</summary>
 
@@ -576,6 +680,26 @@ Access: deviceKey (`Authorization: Bearer <device key>`).
 
 </details>
 
+<details><summary>422 not a number</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "int_parsing",
+      "loc": [
+        "path",
+        "computer_id"
+      ],
+      "msg": "Input should be a valid integer, unable to parse string as an integer",
+      "input": "abc"
+    }
+  ]
+}
+```
+
+</details>
+
 ## Jobs
 
 A capture sent for building and its result: status, metrics, package files; the phone deletes its maps.
@@ -599,7 +723,7 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 | --- | --- | --- |
 | 200 | Successful Response | array of [`Job`](#job) (`application/json`) |
 | 401 | No session and no device key | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
+| 422 | The request does not match the schema | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>200</summary>
 
@@ -642,6 +766,29 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 
 </details>
 
+<details><summary>422 unknown status</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "literal_error",
+      "loc": [
+        "query",
+        "status"
+      ],
+      "msg": "Input should be 'queued', 'running', 'success' or 'fail'",
+      "input": "done",
+      "ctx": {
+        "expected": "'queued', 'running', 'success' or 'fail'"
+      }
+    }
+  ]
+}
+```
+
+</details>
+
 ### `POST /api/jobs`
 
 **Create Job** · `create_job`
@@ -665,7 +812,7 @@ Request body (`multipart/form-data`): [`Body_create_job`](#body_create_job).
 | 403 | A reviewer or reference workspace cannot add captures | [`Problem`](#problem) (`application/json`) |
 | 413 | Bundle is too large | [`Problem`](#problem) (`application/json`) |
 | 429 | Rate limit or the quota of maps in progress | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
+| 422 | The request does not match the schema | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>201</summary>
 
@@ -813,6 +960,29 @@ Request body (`multipart/form-data`): [`Body_create_job`](#body_create_job).
 
 </details>
 
+<details><summary>422 not a file</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "value_error",
+      "loc": [
+        "body",
+        "bundle"
+      ],
+      "msg": "Value error, Expected UploadFile, received: <class 'str'>",
+      "input": "a text field",
+      "ctx": {
+        "error": {}
+      }
+    }
+  ]
+}
+```
+
+</details>
+
 ### `GET /api/jobs/{job_id}`
 
 **Get Job** · `get_job`
@@ -830,7 +1000,6 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 | 200 | Successful Response | [`Job`](#job) (`application/json`) |
 | 401 | No session and no device key | [`Problem`](#problem) (`application/json`) |
 | 404 | No such job for this caller | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>200</summary>
 
@@ -906,7 +1075,6 @@ Access: deviceKey (`Authorization: Bearer <device key>`).
 | 404 | No such job for this caller | [`Problem`](#problem) (`application/json`) |
 | 409 | The map is being built | [`Problem`](#problem) (`application/json`) |
 | 429 | Rate limit reached | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>401 not signed in</summary>
 
@@ -980,7 +1148,6 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 | 409 | The job is not a success | [`Problem`](#problem) (`application/json`) |
 | 401 | No session and no device key | [`Problem`](#problem) (`application/json`) |
 | 404 | No such job for this caller, or no such file | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>409 not ready</summary>
 
@@ -1099,7 +1266,7 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 | 403 | Not a reviewer workspace | [`Problem`](#problem) (`application/json`) |
 | 404 | No such sample | [`Problem`](#problem) (`application/json`) |
 | 429 | Rate limit or the quota of maps in progress | [`Problem`](#problem) (`application/json`) |
-| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
+| 422 | The request does not match the schema | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>201</summary>
 
@@ -1204,6 +1371,26 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 ```json
 {
   "detail": "Three maps are already being built. Wait until one finishes."
+}
+```
+
+</details>
+
+<details><summary>422 not a number</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "int_parsing",
+      "loc": [
+        "path",
+        "sample_id"
+      ],
+      "msg": "Input should be a valid integer, unable to parse string as an integer",
+      "input": "abc"
+    }
+  ]
 }
 ```
 

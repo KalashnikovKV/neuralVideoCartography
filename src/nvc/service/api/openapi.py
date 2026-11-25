@@ -7,12 +7,15 @@ to ``docs/api/reference/``, where a test keeps it equal to what the code generat
 
 from __future__ import annotations
 
+from typing import Any
+
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
 
 # MAJOR.MINOR.PATCH of the HTTP contract, apart from the package version: MINOR adds
 # operations or optional fields, MAJOR removes or renames something
 # (docs/api/concepts/versioning.md).
-API_VERSION = "1.2.0"
+API_VERSION = "1.2.1"
 
 TITLE = "NVC Maps API"
 
@@ -76,3 +79,23 @@ SERVERS = [
 def operation_id(route: APIRoute) -> str:
     """The name of the route function: `list_jobs`, not `list_jobs_api_jobs_get`."""
     return route.name
+
+
+# Operations whose parameters are free text: no request fails validation, so the 422 FastAPI
+# documents for every operation with a parameter is not part of their contract.
+NEVER_INVALID = {"start_pairing", "open_test_link", "get_job", "delete_job", "job_file"}
+
+
+def drop_impossible_validation_errors(app: FastAPI) -> None:
+    """Serve the document without a 422 that an operation can never answer."""
+    build = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        spec = build()
+        for item in spec["paths"].values():
+            for operation in item.values():
+                if operation.get("operationId") in NEVER_INVALID:
+                    operation["responses"].pop("422", None)
+        return spec
+
+    app.openapi = openapi  # type: ignore[method-assign]

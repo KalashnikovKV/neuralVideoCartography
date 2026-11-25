@@ -147,7 +147,7 @@ redocly.yaml                lint rules (Redocly recommended set)
 | pydantic models | Field descriptions and `examples` in `schemas.py` |
 | `nvc-service api-docs` | Writes `reference/openapi.json` and `reference/endpoints.md` from the code, without a database, broker or cache |
 | Redocly CLI 2.73.0 | Lints the document in CI with the recommended rule set (`redocly.yaml`) |
-| pytest drift test | `tests/contract/test_api_docs.py`: committed files equal generated ones; every operation names its access; every error response except `422` has an example; model examples validate |
+| pytest drift test | `tests/contract/test_api_docs.py`: committed files equal generated ones; every operation names its access; every error response, `422` included, has an example, and each `422` example is the real answer (`tests/integration/test_api_examples.py`); model examples validate |
 | Swagger UI | `/api/docs`, served only when `NVC_API_DOCS=1` |
 | Mermaid | Diagrams in Markdown, rendered by GitHub |
 
@@ -172,7 +172,7 @@ redocly.yaml                lint rules (Redocly recommended set)
 | Schemas | PascalCase | `Job`, `PairingStatus`, `BundleRejected` |
 | Examples | named by the situation | `missing_parts`, `not_a_zip`, `rate_limit`, `busy` |
 
-**Versioning approach:** `info.version` of the document (now `1.2.0`) follows Semantic
+**Versioning approach:** `info.version` of the document (now `1.2.1`) follows Semantic
 Versioning and is not part of the URL. See [concepts/versioning.md](concepts/versioning.md).
 
 **Formatting rules**

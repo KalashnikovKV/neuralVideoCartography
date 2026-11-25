@@ -11,6 +11,8 @@ from nvc.service.api.context import (
     AppContext,
     caller,
     context,
+    int_parsing,
+    invalid,
     not_found,
     problem,
 )
@@ -56,6 +58,7 @@ def list_samples(
         **REVIEWERS_ONLY,
         **not_found("No such sample", not_found=domain.NO_SAMPLE),
         **BUILD_LIMITS,
+        **invalid(not_a_number=int_parsing("path", "sample_id")),
     },
 )
 def build_sample(

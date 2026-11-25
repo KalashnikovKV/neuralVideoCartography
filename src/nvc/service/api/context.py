@@ -89,6 +89,33 @@ def not_found(description: str, **texts: str) -> dict[int | str, dict[str, Any]]
     return {404: problem(description, **texts)}
 
 
+def invalid(**errors: dict[str, Any]) -> dict[int | str, dict[str, Any]]:
+    """422 as FastAPI answers a request that does not match the operation's schema, with one
+    example per kind of mistake (a test sends each and compares the answer)."""
+    examples = {name: {"value": {"detail": [error]}} for name, error in errors.items()}
+    return {
+        422: {
+            "description": "The request does not match the schema",
+            "content": {
+                "application/json": {
+                    "schema": {"$ref": "#/components/schemas/HTTPValidationError"},
+                    "examples": examples,
+                }
+            },
+        }
+    }
+
+
+def int_parsing(where: str, name: str) -> dict[str, Any]:
+    """The error of a path or query parameter that is not a whole number."""
+    return {
+        "type": "int_parsing",
+        "loc": [where, name],
+        "msg": "Input should be a valid integer, unable to parse string as an integer",
+        "input": "abc",
+    }
+
+
 # bucket: (requests, window in seconds)
 LIMITS: dict[str, tuple[int, int]] = {
     "devices": (10, 3600),

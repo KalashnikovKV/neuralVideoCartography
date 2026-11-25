@@ -18,6 +18,8 @@ from nvc.service.api.context import (
     AppContext,
     client_ip,
     context,
+    int_parsing,
+    invalid,
     not_found,
     phone,
     problem,
@@ -38,6 +40,21 @@ KEY_PROBLEMS = {
         bad_code=pairing.CODE_FORMAT,
     ),
     **not_found("No computer waits with this code", wrong_code=pairing.WRONG_CODE),
+    **invalid(
+        not_a_string={
+            "type": "string_type",
+            "loc": ["body", "qr"],
+            "msg": "Input should be a valid string",
+            "input": 5,
+        },
+        not_json={
+            "type": "json_invalid",
+            "loc": ["body", 0],
+            "msg": "JSON decode error",
+            "input": {},
+            "ctx": {"error": "Expecting value"},
+        },
+    ),
 }
 
 
@@ -148,6 +165,7 @@ def list_computers(
         **UNAUTHORIZED,
         **PHONE_ONLY_ERROR,
         **not_found("No such computer for this phone", not_connected=pairing.NO_COMPUTER),
+        **invalid(not_a_number=int_parsing("path", "computer_id")),
     },
 )
 def disconnect_computer(

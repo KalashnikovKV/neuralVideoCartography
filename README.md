@@ -23,6 +23,17 @@ holds the Python pipeline that turns the capture into a game-engine map package 
 | Refined UX | [docs/ux/NVC-Maps-UX-Specification.pdf](docs/ux/NVC-Maps-UX-Specification.pdf) | |
 | Front-end | in [nvc-walk](https://github.com/KalashnikovKV/nvc-walk): `docs/frontend.md` | |
 
+The reviewer link sent with the submission opens a workspace of your own on the server, with four
+sample captures recorded with the phone app. Pick one and the service builds it as it builds a
+phone's upload; no LiDAR phone is needed.
+
+| Sample | What it is | What the service does |
+| --- | --- | --- |
+| S1 · Pillow on a sofa | 30 s around a pillow, with LiDAR depth | Builds a map: report, walk, download |
+| S2 · Toy elephant on a sofa | 30 s around a toy elephant, with LiDAR depth | Builds a map |
+| N1 · Broken camera poses | S1 with poses for the first 2 s only | Refuses it: `bad_poses`, with the reason |
+| N2 · Damaged LiDAR depth | S1 with every depth frame cut to half its size | Refuses it: `bad_depth`, with the reason |
+
 ### Run the project
 
 ```bash
@@ -55,9 +66,9 @@ pytest --cov --cov-report=term --cov-report=html           # HTML report: htmlco
 Without the three test containers the service tests are skipped locally (in CI they fail on
 purpose, so a missing container cannot pass unnoticed).
 
-270 tests: `tests/unit/` (pipeline and pure logic, with a whole LiDAR build of a synthetic
+272 tests: `tests/unit/` (pipeline and pure logic, with a whole LiDAR build of a synthetic
 capture, 131), `tests/integration/` (the service against real PostgreSQL, Redis and RabbitMQ, the
-API through FastAPI, 121) and `tests/contract/` (the OpenAPI document equals the code, 18); 88 % of
+API through FastAPI, 122) and `tests/contract/` (the OpenAPI document equals the code, 19); 88 % of
 `src/nvc` covered, the build fails below 70 %.
 Every CI run keeps `reports/junit.xml`, `reports/coverage.xml` and the HTML report
 `reports/htmlcov/` in the `service-<commit>` artifact and writes the counts to the run summary.
@@ -248,7 +259,7 @@ Rules aligned with the diploma spec:
 | Method | `metric_depth_fusion` on success; never `placeholder` |
 | Reproducibility | Same method; triangle count within **15%** across two runs |
 
-Test cases (saved bundles for review without a LiDAR phone): **S1/S2** success, **N1/N2** fail, **S3** monocular optional.
+Test cases (saved bundles for review without a LiDAR phone): **S1/S2** success, **N1/N2** fail, **S3** monocular optional. The four are the sample captures on the server (see *For reviewers*).
 
 ## Layout
 

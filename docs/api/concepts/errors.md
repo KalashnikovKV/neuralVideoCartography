@@ -95,6 +95,11 @@ The request does not match its schema. The answer lists each problem with its lo
 Fix the request; do not retry it unchanged. (Phone-only operations check the credential first,
 so without a key they answer `401`, not `422`.)
 
+Each operation that can answer `422` shows the real answers for its mistakes in the reference:
+a body that is not JSON or has a field of the wrong type, a missing field, a number that is not
+one, a file sent as text, an unknown `status` filter. Operations whose parameters are free text
+(`start_pairing`, `open_test_link`, `get_job`, `delete_job`, `job_file`) never answer `422`.
+
 ### 429 Too many requests: `TooMany`
 
 | When | Text | What the client does |

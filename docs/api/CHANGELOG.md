@@ -6,6 +6,18 @@ The release notes of the HTTP contract of the NVC Maps job service. The format f
 [Semantic Versioning](https://semver.org/) as [concepts/versioning.md](concepts/versioning.md)
 describes. How a change is made is in the same page.
 
+## [1.2.1] - 2026-11-25
+
+### Changed
+
+- `422` has examples, as every other error status: the real answers of FastAPI for a body that
+  is not JSON or has a field of the wrong type, a missing field, a number that is not one, a file
+  sent as text and an unknown `status` filter. A test sends each example's request and compares
+  the answer.
+- `422` is no longer documented for `start_pairing`, `open_test_link`, `get_job`, `delete_job` and
+  `job_file`: their parameters are free text, so no request fails validation. No answer of the
+  service changed.
+
 ## [1.2.0] - 2026-11-25
 
 ### Added

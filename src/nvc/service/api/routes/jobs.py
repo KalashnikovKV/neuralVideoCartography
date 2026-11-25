@@ -16,6 +16,7 @@ from nvc.service.api.context import (
     AppContext,
     caller,
     context,
+    invalid,
     not_found,
     phone,
     problem,
@@ -110,6 +111,15 @@ def added_out(added: Added, response: Response) -> schemas.Job:
         ),
         413: problem("Bundle is too large", too_large=domain.TOO_LARGE),
         **BUILD_LIMITS,
+        **invalid(
+            not_a_file={
+                "type": "value_error",
+                "loc": ["body", "bundle"],
+                "msg": "Value error, Expected UploadFile, received: <class 'str'>",
+                "input": "a text field",
+                "ctx": {"error": {}},
+            }
+        ),
     },
 )
 def create_job(
@@ -135,7 +145,24 @@ def create_job(
     return added_out(ctx.jobs.upload(who.owner_id, bundle.file), response)
 
 
-@router.get("/api/jobs", responses=UNAUTHORIZED)
+STATUSES = "'queued', 'running', 'success' or 'fail'"
+
+
+@router.get(
+    "/api/jobs",
+    responses={
+        **UNAUTHORIZED,
+        **invalid(
+            unknown_status={
+                "type": "literal_error",
+                "loc": ["query", "status"],
+                "msg": f"Input should be {STATUSES}",
+                "input": "done",
+                "ctx": {"expected": STATUSES},
+            }
+        ),
+    },
+)
 def list_jobs(
     status: schemas.JobStatus | None = Query(
         default=None, description="Only the jobs with this status"
