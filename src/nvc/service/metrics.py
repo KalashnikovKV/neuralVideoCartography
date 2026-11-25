@@ -37,6 +37,7 @@ QUEUE_PUBLISH_ERRORS = Counter(
     "nvc_queue_publish_errors",
     "Jobs the API could not hand to the broker; the worker publishes them again later.",
 )
+JOBS_DELETED = Counter("nvc_jobs_deleted", "Maps their phones deleted from the service.")
 
 # --- Worker -----------------------------------------------------------------------------
 

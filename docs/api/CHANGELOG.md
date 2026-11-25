@@ -6,6 +6,17 @@ The release notes of the HTTP contract of the NVC Maps job service. The format f
 [Semantic Versioning](https://semver.org/) as [concepts/versioning.md](concepts/versioning.md)
 describes. How a change is made is in the same page.
 
+## [1.2.0] - 2026-11-25
+
+### Added
+
+- `DELETE /api/jobs/{job_id}`: the phone app deletes one of its maps from the service: the job,
+  its capture and every package file, the same as an erasure request by e-mail but without one.
+  Device key only (`403` to a browser session); `204` when deleted, `404` for a job of another
+  owner, one that does not exist or one already deleted, `409` while the map is being built,
+  `429` over 60 deletions an hour per phone. The database function `delete_phone_job` checks the
+  owner (migration 0006).
+
 ## [1.1.0] - 2026-11-24
 
 ### Added

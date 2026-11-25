@@ -7,7 +7,7 @@ depth); the service queues it, a worker builds a map package from it (`map.glb`,
 `collision.glb`, `manifest.json`, `bounds.json`, `report.json`), and the phone or a signed-in
 browser reads the status and downloads the files.
 
-- 18 operations over HTTP. The contract is [OpenAPI 3.1](../reference/openapi.json); every
+- 19 operations over HTTP. The contract is [OpenAPI 3.1](../reference/openapi.json); every
   endpoint is in [reference/endpoints.md](../reference/endpoints.md), the two that are not JSON
   calls included: see [The health check and the reviewer link](#the-health-check-and-the-reviewer-link).
 - There are no accounts. A phone registers once and gets a device key. A browser signs in with a

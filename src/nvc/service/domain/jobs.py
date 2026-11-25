@@ -3,10 +3,11 @@
 Rules: only a phone adds captures and only a reviewer builds samples; an owner has at most
 three builds queued or running; the same capture sent again returns its job, and after a
 failure of the service (not of the capture) it is queued again; a job of someone else is
-"not found". An upload is written once, on the store's volume, checked there and renamed under
-its key, so a broken upload is never stored; the transactions are short: none is open while a
-file is received. A job is handed to the build queue only after its row is committed, and every
-change of an owner's jobs tells the job-list cache.
+"not found"; a phone deletes its own maps, except one being built. An upload is written once,
+on the store's volume, checked there and renamed under its key, so a broken upload is never
+stored; the transactions are short: none is open while a file is received. A job is handed to
+the build queue only after its row is committed, and every change of an owner's jobs tells the
+job-list cache.
 """
 
 from __future__ import annotations
@@ -25,10 +26,11 @@ from nvc.service.cache import JobLists
 from nvc.service.db import FAULT_SERVICE, OWNER_GUEST, new_job_id, now
 from nvc.service.domain.access import Caller
 from nvc.service.domain.errors import Invalid, NotAllowed, NotFound, NotReady, TooLarge, TooMany
-from nvc.service.metrics import JOBS_QUEUED, QUEUE_PUBLISH_ERRORS
+from nvc.service.metrics import JOBS_DELETED, JOBS_QUEUED, QUEUE_PUBLISH_ERRORS
 from nvc.service.models import Capture, JobView
 from nvc.service.queue import JobQueue
 from nvc.service.repositories import Jobs, Owners, UnitsOfWork
+from nvc.service.repositories.retention import BeingBuilt, Retention
 from nvc.service.settings import Settings
 from nvc.service.storage import LocalStore
 
@@ -42,6 +44,7 @@ NOT_READY = "Only a ready map has a package to download."
 PHONE_UPLOADS = "Captures are added from the NVC Maps app on a phone."
 REVIEWERS_ONLY = "Sample captures are available with the reviewer link."
 NO_SAMPLE = "This sample capture was not found."
+BEING_BUILT = "This map is being built. Delete it when the build has finished."
 SUCCESS = "success"
 FAIL = "fail"
 PACKAGE_ZIP = "package.zip"
@@ -144,6 +147,30 @@ class JobService:
             raise NotFound(NO_SUCH_FILE)
         download = f"{job_id}.zip" if name == PACKAGE_ZIP else None
         return PackageFile(self.store.path(found.storage_key), found.media_type, download)
+
+    # --- Deleting a map ------------------------------------------------------------------
+
+    def delete(self, owner_id: str, job_id: str) -> int:
+        """Delete a map of this phone from the service: the job, its capture, every file.
+
+        The database checks the owner and deletes the rows; the files go after the commit, as
+        with retention, so a failure can leave a stray file but never a row without its file.
+        Returns how many files were deleted.
+        """
+        try:
+            with self.units.begin() as db:
+                rows = Retention(db).delete_phone_job(owner_id, job_id)
+        except BeingBuilt:
+            raise NotReady(BEING_BUILT) from None
+        if not rows:
+            raise NotFound(NO_MAP)
+        self.lists.changed(owner_id)
+        for row in rows:
+            self.store.delete_prefix(row.file_key)
+        self.store.delete_prefix(f"packages/{job_id}")
+        JOBS_DELETED.inc()
+        log.info("job %s deleted by its phone with %d files", job_id, len(rows))
+        return len(rows)
 
     def _own(self, owner_id: str, job_id: str) -> JobView:
         with self.units.begin() as db:

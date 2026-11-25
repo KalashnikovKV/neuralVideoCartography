@@ -47,7 +47,7 @@ Texts are the ones in `openapi.json`.
 
 | When | Text | What the client does |
 | ---- | ---- | -------------------- |
-| A browser session calls a phone-only operation (`inspect`, `approve`, `list_computers`, `disconnect_computer`) | `Only the NVC Maps app on your phone can do this.` | Do it from the phone with its device key |
+| A browser session calls a phone-only operation (`inspect`, `approve`, `list_computers`, `disconnect_computer`, `delete_job`) | `Only the NVC Maps app on your phone can do this.` | Do it from the phone with its device key |
 | A caller that cannot upload (a `reference` or `guest` session) calls `POST /api/jobs` | `Captures are added from the NVC Maps app on a phone.` | Upload from a phone |
 | A caller that is not a reviewer calls `list_samples` or `build_sample` | `Sample captures are available with the reviewer link.` | Open the reviewer link |
 | A write with an `Origin` header that is not the service's own (guard) | `A request from another site was rejected.` | Call from the service's own page or without `Origin` |
@@ -58,7 +58,7 @@ A job, a file or a computer of another owner is "not found", the same as one tha
 
 | When | Text | What the client does |
 | ---- | ---- | -------------------- |
-| No job with this id for this caller | `This map was not found.` | Remove it from the list; it may have been purged after 90 days |
+| No job with this id for this caller | `This map was not found.` | Remove it from the list; it may have been purged after 90 days or deleted from the phone |
 | No such file name | `There is no such file in the package.` | Use a name from the list in `job_file` |
 | No computer waits with this code | `This code is wrong or has expired. Refresh the page on the computer and try again.` | Start a new pairing on the computer |
 | No such computer for this phone | `This computer is not connected.` | Refresh the list; it is already gone |
@@ -69,6 +69,7 @@ A job, a file or a computer of another owner is "not found", the same as one tha
 | When | Text | What the client does |
 | ---- | ---- | -------------------- |
 | A file of a job that is not a success (`queued`, `running` or `fail`) | `Only a ready map has a package to download.` | Poll the job until `success` |
+| Deleting a map that is being built (`running`) | `This map is being built. Delete it when the build has finished.` | Poll the job until `success` or `fail`, then delete |
 
 ### 410 Gone: `Gone`
 

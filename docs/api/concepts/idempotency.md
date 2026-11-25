@@ -14,6 +14,7 @@ says what happens when you send the same call again. Each statement is checked a
 | `POST /api/samples/{sample_id}/build`, built before | yes | `200` with the existing job |
 | `DELETE /api/session` | yes | `204` again |
 | `DELETE /api/computers/{computer_id}` | effect yes, answer no | `204` first, `404` after |
+| `DELETE /api/jobs/{job_id}` | effect yes, answer no | `204` first, `404` after |
 | `POST /api/pairings/approve` | effect yes, answer no | `204` first, `404` after |
 | `POST /api/pairings/claim` | yes | `pending`, then `connected` once, then `expired` |
 | `POST /api/auth/redeem` | no | `410` after the first success |
@@ -70,6 +71,10 @@ failed), before the quota is checked. The id of the job is in
 - `DELETE /api/computers/{computer_id}` removes the session of one of this phone's computers. A
   second call, or an id of another phone, answers `404` with `"This computer is not connected."`.
   Treat `404` after a delete as done.
+- `DELETE /api/jobs/{job_id}` deletes one of this phone's maps with its capture and files. A
+  second call, or a job of another owner, answers `404` with `"This map was not found."`. Treat
+  `404` after a delete as done. While the map is being built the answer is `409`: nothing is
+  deleted, ask again when the job is `success` or `fail`.
 - `POST /api/pairings/approve` approves a pairing that still waits. After that it no longer
   waits, so a repeat answers `404` with `"This code is wrong or has expired. Refresh the page on
   the computer and try again."` Treat it as done if the computer is in `GET /api/computers`.

@@ -54,6 +54,7 @@ FUNCTIONS = {
     "delete_captures(bigint[])": (False, True),
     "purge_expired(integer, integer)": (False, True),
     "erase_job_data(bigint)": (False, True),
+    "delete_phone_job(uuid, text)": (False, True),
     "mask_email(text)": (True, True),
     "jobs_check_status()": (False, False),
     "jobs_log_status()": (False, False),
@@ -278,6 +279,43 @@ def test_erasure_request_deletes_the_capture_once(database_url: str) -> None:
     assert [row.file_key for row in removed] == [f"captures/{job}.zip"] and done == 1
     with pytest.raises(DBAPIError, match="was done"), engine.begin() as conn:
         conn.execute(text("SELECT * FROM erase_job_data(:r)"), {"r": request})
+
+
+def owner_of(conn, job: str) -> str:  # noqa: ANN001
+    return conn.execute(
+        text(
+            "SELECT c.owner_id FROM jobs j JOIN captures c ON c.id = j.capture_id WHERE j.id = :j"
+        ),
+        {"j": job},
+    ).scalar_one()
+
+
+def test_a_phone_deletes_only_its_own_job_and_not_while_it_is_built(database_url: str) -> None:
+    engine = engine_for(database_url)
+    delete = text("SELECT * FROM delete_phone_job(:o, :j)")
+    with engine.begin() as conn:
+        job = new_job(conn)
+        phone = owner_of(conn, job)
+        other = owner_of(conn, new_job(conn, job_id="job_bbbbbbbbbbbb"))
+        reviewer_job = new_job(conn, kind="guest", job_id="job_cccccccccccc")
+        reviewer = owner_of(conn, reviewer_job)
+        # Another phone, a reviewer and an unknown job: nothing is deleted, as if it did not exist.
+        assert conn.execute(delete, {"o": other, "j": job}).all() == []
+        assert conn.execute(delete, {"o": reviewer, "j": reviewer_job}).all() == []
+        assert conn.execute(delete, {"o": phone, "j": "job_dddddddddddd"}).all() == []
+        conn.execute(
+            text("UPDATE jobs SET status = 'running', started_at = now() WHERE id = :j"), {"j": job}
+        )
+    with pytest.raises(DBAPIError, match="being built"), engine.begin() as conn:
+        conn.execute(delete, {"o": phone, "j": job})
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE jobs SET status = 'queued', started_at = NULL WHERE id = :j"), {"j": job}
+        )
+        removed = conn.execute(delete, {"o": phone, "j": job}).all()
+        left = conn.execute(text("SELECT id FROM jobs ORDER BY id")).scalars().all()
+    assert [row.file_key for row in removed] == [f"captures/{job}.zip"]
+    assert left == ["job_bbbbbbbbbbbb", "job_cccccccccccc"]
 
 
 def test_demo_data_covers_every_status_and_reason(database_url: str) -> None:

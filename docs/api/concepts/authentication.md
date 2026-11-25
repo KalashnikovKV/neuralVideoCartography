@@ -76,10 +76,11 @@ On HTTPS the service also sends `Strict-Transport-Security: max-age=31536000`. F
 | `sign_out` | | yes | Without a cookie it still answers `204` |
 | `create_job` | yes | `device` sessions only | A `reference` or `guest` session answers `403` |
 | `list_jobs`, `get_job`, `job_file` | yes | yes | Only the caller's own jobs |
+| `delete_job` | yes | `403` | Phone only; only the phone's own jobs |
 | `list_samples`, `build_sample` | `403` | `guest` sessions only | Reviewers only |
 
 The phone-only check exists so that a signed-in computer cannot connect further computers or
-list them. A session of a computer paired with a phone has the same owner as the phone and so
+list them, and cannot delete the phone's maps: a computer left signed in deletes nothing. A session of a computer paired with a phone has the same owner as the phone and so
 sees and can add the same maps.
 
 **Ownership.** A job of another owner answers `404`, exactly like one that does not exist: the

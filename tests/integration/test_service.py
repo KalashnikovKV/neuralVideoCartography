@@ -23,6 +23,7 @@ from nvc.service.bundle import missing_parts  # noqa: E402
 from nvc.service.cli import main  # noqa: E402
 from nvc.service.db import connect, jobs, links, now  # noqa: E402
 from nvc.service.domain import access, builds  # noqa: E402
+from nvc.service.domain.jobs import BEING_BUILT  # noqa: E402
 from nvc.service.logs import JsonFormatter, job_context, redact_link_token  # noqa: E402
 from nvc.service.repositories import units_of_work  # noqa: E402
 from nvc.service.settings import Settings  # noqa: E402
@@ -420,6 +421,57 @@ def test_worker_success_serves_package(
     assert package.status_code == 200
     assert sorted(zipfile.ZipFile(io.BytesIO(package.content)).namelist()) == sorted(worker.PACKAGE)
     assert client.get(f"/api/jobs/{job_id}/files/map.glb").status_code == 200
+
+
+def test_the_phone_deletes_its_map_with_every_file(
+    client: TestClient, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone_app = new_client(client)
+    phone = device(phone_app)
+    job_id = upload(phone_app, bundle_bytes(), phone).json()["id"]
+
+    def builder(_: bundle.BundleFiles, out: Path) -> builds.BuildOutcome:
+        fake_package(out)
+        return builds.BuildOutcome()
+
+    import nvc.quality
+
+    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: QUALITY_OK)
+    assert run_queued(settings, builder) == "success"
+    objects = settings.storage_dir / "objects"
+    capture, package = objects / "captures" / f"{job_id}.zip", objects / "packages" / job_id
+    assert capture.is_file() and any(package.iterdir())
+
+    computer = browser(client, phone)
+    assert [job["id"] for job in computer.get("/api/jobs").json()] == [job_id]
+    url = f"/api/jobs/{job_id}"
+    assert computer.delete(url).status_code == 403  # a connected computer cannot delete
+    assert new_client(client).delete(url).status_code == 401
+    assert phone_app.delete(url, headers=device(new_client(client))).status_code == 404
+
+    assert phone_app.delete(url, headers=phone).status_code == 204
+    assert not capture.exists() and not package.exists()
+    assert computer.get("/api/jobs").json() == []  # the cached list went with it
+    assert phone_app.get(url, headers=phone).status_code == 404
+    assert phone_app.delete(url, headers=phone).status_code == 404
+    again = upload(phone_app, bundle_bytes(), phone)
+    assert again.status_code == 201 and again.json()["id"] != job_id
+
+
+def test_a_map_being_built_is_not_deleted_and_a_queued_one_is_not_built(
+    client: TestClient, settings: Settings
+) -> None:
+    phone = device(client)
+    engine = connect(settings.database_url)
+    building = upload(client, bundle_bytes(), phone).json()["id"]
+    assert worker.claim(engine, building)
+    answer = client.delete(f"/api/jobs/{building}", headers=phone)
+    assert answer.status_code == 409 and answer.json() == {"detail": BEING_BUILT}
+    assert client.get(f"/api/jobs/{building}", headers=phone).json()["status"] == "running"
+
+    queued = upload(client, bundle_bytes(salt="2"), phone).json()["id"]
+    assert client.delete(f"/api/jobs/{queued}", headers=phone).status_code == 204
+    assert worker.claim(engine, queued) is None  # its message in the queue is skipped
 
 
 def test_worker_fail_has_reason_and_no_package(client: TestClient, settings: Settings) -> None:

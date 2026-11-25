@@ -98,6 +98,8 @@ LIMITS: dict[str, tuple[int, int]] = {
     # Per phone: scanning and typing codes; far too few tries to guess a live code.
     "pairing-checks": (20, 600),
     "uploads": (20, 3600),
+    # Per phone: deleting maps one by one; a phone has a few dozen at most.
+    "deletions": (60, 3600),
 }
 
 

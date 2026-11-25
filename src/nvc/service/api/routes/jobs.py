@@ -10,11 +10,14 @@ from nvc.service import schemas
 from nvc.service.api.context import (
     BUILD_LIMITS,
     NOT_SIGNED_IN,
+    PHONE_ONLY_ERROR,
+    TOO_MANY,
     UNAUTHORIZED,
     AppContext,
     caller,
     context,
     not_found,
+    phone,
     problem,
 )
 from nvc.service.domain import jobs as domain
@@ -165,6 +168,33 @@ def get_job(
 ) -> schemas.Job:
     """One job of the caller; a job of another owner answers 404, like one that does not exist."""
     return job_out(ctx.jobs.get(who.owner_id, job_id))
+
+
+@router.delete(
+    "/api/jobs/{job_id}",
+    status_code=204,
+    response_class=Response,
+    responses={
+        **UNAUTHORIZED,
+        **PHONE_ONLY_ERROR,
+        **NO_MAP,
+        409: problem("The map is being built", being_built=domain.BEING_BUILT),
+        **TOO_MANY,
+    },
+)
+def delete_job(
+    job_id: str = JOB_ID, who: Caller = Depends(phone), ctx: AppContext = Depends(context)
+) -> Response:
+    """Delete a map from the service: the job, its capture and every file of the package.
+
+    Only the phone app that sent the capture can do it; a connected computer cannot. The map
+    disappears from the phone and from every connected computer; the capture stays on the phone
+    and can be sent again. A map being built answers 409 until its build ends. Deleting it
+    again answers 404. 60 deletions an hour per phone.
+    """
+    ctx.throttle("deletions", who.owner_id)
+    ctx.jobs.delete(who.owner_id, job_id)
+    return Response(status_code=204)
 
 
 @router.get(

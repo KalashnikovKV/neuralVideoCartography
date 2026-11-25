@@ -12,7 +12,7 @@ from fastapi.routing import APIRoute
 # MAJOR.MINOR.PATCH of the HTTP contract, apart from the package version: MINOR adds
 # operations or optional fields, MAJOR removes or renames something
 # (docs/api/concepts/versioning.md).
-API_VERSION = "1.1.0"
+API_VERSION = "1.2.0"
 
 TITLE = "NVC Maps API"
 
@@ -50,7 +50,8 @@ TAGS = [
     {
         "name": "Jobs",
         "description": (
-            "A capture sent for building and its result: status, metrics, package files."
+            "A capture sent for building and its result: status, metrics, package files; "
+            "the phone deletes its maps."
         ),
     },
     {

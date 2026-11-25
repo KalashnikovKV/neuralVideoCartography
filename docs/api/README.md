@@ -70,7 +70,7 @@ The contract is generated, the explanation is written by hand and kept next to i
 | Alternative | Pros | Cons | Why Not Chosen |
 | ----------- | ---- | ---- | -------------- |
 | Hand-written OpenAPI YAML first | Full control of wording; design before code | A second copy of the truth: drifts from the routes; the code would need a test per field | The code is the truth: the reference is generated and a test keeps it equal |
-| GraphQL | One endpoint, typed schema, client picks fields | File upload and binary downloads are awkward; caching of polled lists is harder; no gain for 18 operations | The API is a few resource calls with file transfer; REST and OpenAPI fit |
+| GraphQL | One endpoint, typed schema, client picks fields | File upload and binary downloads are awkward; caching of polled lists is harder; no gain for 19 operations | The API is a few resource calls with file transfer; REST and OpenAPI fit |
 | Postman collection only | Easy to try calls | A tool-specific file, not a standard contract; no types for the browser client; hard to review in a diff | OpenAPI is the standard and Postman can import it |
 | Docusaurus or GitBook site | Search, navigation, versions | A site to build and host; a second toolchain for a small API; content still has to be written | Markdown in the repository is readable on GitHub; a site can be built from it later |
 | Redoc static site | Clean three-pane reference | Needs a build and hosting; adds nothing that Swagger UI and `endpoints.md` do not give | Not needed for a repository review |
@@ -172,7 +172,7 @@ redocly.yaml                lint rules (Redocly recommended set)
 | Schemas | PascalCase | `Job`, `PairingStatus`, `BundleRejected` |
 | Examples | named by the situation | `missing_parts`, `not_a_zip`, `rate_limit`, `busy` |
 
-**Versioning approach:** `info.version` of the document (now `1.1.0`) follows Semantic
+**Versioning approach:** `info.version` of the document (now `1.2.0`) follows Semantic
 Versioning and is not part of the URL. See [concepts/versioning.md](concepts/versioning.md).
 
 **Formatting rules**

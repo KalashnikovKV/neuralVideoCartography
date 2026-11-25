@@ -86,7 +86,7 @@ src/nvc/service/
 │   ├── pairing.py          PairingService: connecting a computer by QR code or typed code
 │   ├── jobs.py             JobService: uploads, the cap of active builds, samples, package files
 │   ├── builds.py           how a build ends: reason codes, quality refusals, attempts, metrics
-│   ├── retention.py        what the retention purge and erasure requests delete
+│   ├── retention.py        what the retention purge, erasure requests and the phone delete
 │   └── errors.py           Invalid, NotSignedIn, NotAllowed, NotFound, NotReady, Gone, TooLarge, TooMany
 ├── repositories/           data access: every query of the service
 │   ├── owners.py, links.py, pairings.py, jobs.py, erasure.py, retention.py
@@ -212,6 +212,7 @@ The contract is OpenAPI 3.1, generated from the routes and `schemas.py`. It is s
 | `POST /api/jobs`                        | phone app               | Upload a capture (multipart field `bundle`)         |
 | `GET /api/jobs`, `GET /api/jobs/{id}`   | phone, browser          | Jobs of the caller, newest first; one job           |
 | `GET /api/jobs/{id}/files/{name}`       | phone, browser          | A file of the package of a successful job           |
+| `DELETE /api/jobs/{id}`                 | phone app               | Delete a map with its capture and files             |
 | `GET /api/samples`, `POST …/{id}/build` | reviewer                | Sample captures; build one in the workspace         |
 
 Every error answers `{"detail": "words for the user"}` with its status; a rejected bundle

@@ -210,6 +210,21 @@ curl -s -i -X DELETE -H "Authorization: Bearer $KEY" $BASE/api/computers/12
 [`DELETE /api/computers/{computer_id}`](../reference/endpoints.md#delete-apicomputerscomputer_id).
 A second call answers `404` with `"This computer is not connected."`.
 
+## 7. Delete a map from the service
+
+```bash
+curl -s -i -X DELETE -H "Authorization: Bearer $KEY" $BASE/api/jobs/job_78c2867cf325
+# HTTP/1.1 204 No Content
+```
+
+[`DELETE /api/jobs/{job_id}`](../reference/endpoints.md#delete-apijobsjob_id) deletes the job,
+its capture and every file of its package: the same as an erasure request by e-mail, at once and
+without one. The map disappears from the phone's list and from every connected computer. Only the
+phone that sent the capture can do it; a browser session answers `403`. While the map is being
+built the answer is `409` with `"This map is being built. Delete it when the build has
+finished."`. A second call answers `404`: treat it as done. The capture stays on the phone; sending
+it again makes a new job.
+
 ## Checklist for a client
 
 - Register once; keep the key in the platform's secret store.
@@ -218,3 +233,4 @@ A second call answers `404` with `"This computer is not connected."`.
 - Poll with a fixed interval of a few seconds and stop on `success` or `fail`.
 - Show `detail` or `detail.message` to the user as it is; it says what to do.
 - On `429`, wait before the next try.
+- Ask the user before `DELETE /api/jobs/{job_id}`: it cannot be undone.

@@ -64,7 +64,7 @@ Redis (`src/nvc/service/cache.py`, `JobLists`):
 - The key holds the owner, the status filter, a global version and the owner's version. The
   value is the JSON answer, kept for at most 60 seconds (`JOB_LIST_TTL_SEC`).
 - **Invalidation by version.** Every change of an owner's jobs bumps that owner's version: a job
-  added, queued again, claimed by a worker, finished. A purge or an erasure, which touch many
+  added, queued again, claimed by a worker, finished, deleted from the phone. A purge or an erasure, which touch many
   owners, bump the global version. Old answers are never read again and expire on their own.
   The next poll after a change reads the database.
 - **Redis is a cache, not the truth.** When Redis cannot be reached every read goes to
@@ -82,7 +82,7 @@ visible within 60 seconds at the latest.
 
 | Data | Kept | Then |
 | ---- | ---- | ---- |
-| Captures and jobs of a phone | 90 days after the job was last opened (`retention_days = 90`); a job `queued` or `running` is not deleted | Deleted with their files by the daily purge; the job answers `404` |
+| Captures and jobs of a phone | 90 days after the job was last opened (`retention_days = 90`); a job `queued` or `running` is not deleted. The phone can delete a map earlier (`DELETE /api/jobs/{job_id}`) | Deleted with their files by the daily purge or at once by the phone; the job answers `404` |
 | Reviewer workspace and its builds | 7 days after it was made | Deleted by the purge |
 | Browser sessions | 7 days (`session_ttl_sec`) | Deleted after they end |
 | One-time and spent links, old pairings | Until they can open nothing | Deleted by the purge |

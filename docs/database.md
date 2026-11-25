@@ -161,7 +161,7 @@ Data types follow the meaning: `uuid` for owners, `bigint` identity for internal
 | Worker takes a job | `SELECT … FOR UPDATE SKIP LOCKED` on the oldest queued job, then set it to `running` |
 | Success | Insert metrics, warnings, check results and file rows, set the status to `success`. A reader never sees a successful job without its files |
 | Over budget | Insert check results and set the status to `fail` with `over_budget` |
-| Purge, erasure | The function deletes rows and returns the file keys; the files are deleted after commit, so a failure can leave a stray file but never a row without its file |
+| Purge, erasure, a phone deletes a map | The function deletes rows and returns the file keys; the files are deleted after commit, so a failure can leave a stray file but never a row without its file. `delete_phone_job` locks the jobs of the capture first, so the worker cannot take one while it is deleted, and a job the worker took first is refused |
 | Computer connected | The browser's request locks its pairing (`FOR UPDATE`); if approved, the pairing is deleted and a `pair` link and a session are inserted. A second request finds nothing, so the session is handed out once |
 
 **Triggers.** `jobs_check_status` allows only the job life cycle: a new job is `queued`;
@@ -193,7 +193,7 @@ Privilege matrix (S = SELECT, I = INSERT, U = UPDATE, D = DELETE, X = EXECUTE):
 | `job_events` | S | S (written only by the trigger) |
 | `erasure_requests` | — | SIU (a log: no delete) |
 | `v_job_status`, `erasure_requests_masked` | S | S |
-| `purge_expired`, `delete_captures`, `erase_job_data` | — | X |
+| `purge_expired`, `delete_captures`, `erase_job_data`, `delete_phone_job` | — | X |
 | `mask_email` | X | X |
 | `alembic_version` | — | — |
 
@@ -241,14 +241,18 @@ kinds table has eight rows and its rows are never deleted.
 | `delete_captures(ids)` | Function | Deletes captures with everything that depends on them; returns object-store keys |
 | `purge_expired(days, guest_days)` | Function | Retention: removes phone captures whose jobs were not opened for `days` and reviewer workspaces older than `guest_days` (7); never sample captures or unfinished phone jobs |
 | `erase_job_data(request)` | Function | Carries out an erasure request and marks it done; refuses to run twice |
+| `delete_phone_job(phone, job)` | Function | A phone deletes one of its maps: checks that the job is this phone's (no rows otherwise, as for a job that does not exist), refuses a job being built, then deletes the capture like `delete_captures` |
 | `mask_email(email)` | Function | `kirill@example.com` → `k***@e***.com` |
 
 ## 8. Personal data and masking
 
 The service has no accounts: no names, e-mails or phone numbers are collected for normal use.
 Owners are pseudonymous (`uuid` plus a hash of the device key). The only personal data in the
-database is the e-mail in `erasure_requests`: a user asks by e-mail to delete their data
-(GDPR Art. 17, business analysis section 2.8) and the service team records the request:
+database is the e-mail in `erasure_requests`. A user deletes a map from the phone app (My maps →
+⋯ → Delete from service, `DELETE /api/jobs/{id}`): the function `delete_phone_job` removes the
+job, its capture and the file rows at once, and the files go right after. A user who no longer
+has the phone asks by e-mail (GDPR Art. 17, business analysis section 2.8) and the service team
+records the request:
 
 ```bash
 nvc-service erasure-add --email user@example.com --job job_1a2b3c4d5e6f
@@ -293,6 +297,7 @@ reviewer; the workspace is removed after 7 days.
 | 0003 | `erasure_requests`, `mask_email`, the masked view, `erase_job_data` | 2026-11-11 |
 | 0004 | `pairings`: connecting a computer by QR code or typed code; public id and browser of sessions | 2026-11-15 |
 | 0005 | Reviewer workspaces (`guest` owners and links), retention of reviewer workspaces | 2026-11-15 |
+| 0006 | `delete_phone_job`: a phone deletes one of its maps | 2026-11-25 |
 
 ## 10. Test data
 

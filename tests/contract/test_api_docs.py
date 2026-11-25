@@ -54,6 +54,7 @@ def test_every_operation_says_who_may_call_it(spec: dict[str, Any]) -> None:
         "create_job": signed_in,
         "list_jobs": signed_in,
         "get_job": signed_in,
+        "delete_job": phone,
         "job_file": signed_in,
         "list_samples": signed_in,
         "build_sample": signed_in,

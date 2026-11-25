@@ -16,6 +16,7 @@ for the length of the window after it is made.
 | `pairings` | 40 | 1 hour | client address | `POST /api/pairings` (the login page asks for a new QR code every 2 minutes while it is open) |
 | `pairing-checks` | 20 | 10 minutes | the phone's owner | `POST /api/pairings/inspect` and `POST /api/pairings/approve` together |
 | `uploads` | 20 | 1 hour | the caller's owner | `POST /api/jobs` and `POST /api/samples/{sample_id}/build` together |
+| `deletions` | 60 | 1 hour | the phone's owner | `DELETE /api/jobs/{job_id}` |
 
 Notes:
 

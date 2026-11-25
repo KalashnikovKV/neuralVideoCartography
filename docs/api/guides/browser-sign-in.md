@@ -100,7 +100,8 @@ when the cookie is missing, expired or ended. The `kind` is `device` (the phone'
 true for `device` only.
 
 A computer signed in this way sees and can add the phone's maps, but it cannot approve other
-computers or list them: those operations need the device key and answer `403` to a session.
+computers, list them or delete maps: those operations need the device key and answer `403` to a
+session.
 
 ### Sign out
 

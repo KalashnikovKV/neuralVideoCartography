@@ -1,4 +1,4 @@
-# NVC Maps API 1.1.0 — endpoint reference
+# NVC Maps API 1.2.0 — endpoint reference
 
 Generated from the code by `nvc-service api-docs`; do not edit by hand. The same content as [`openapi.json`](openapi.json) (OpenAPI 3.1.0), which Swagger UI shows at `/api/docs` when the service runs with `NVC_API_DOCS=1`.
 
@@ -24,6 +24,7 @@ Servers: `https://nvc-maps.polandcentral.cloudapp.azure.com` (Azure, switched on
   - [`GET /api/jobs`](#get-apijobs) — List Jobs
   - [`POST /api/jobs`](#post-apijobs) — Create Job
   - [`GET /api/jobs/{job_id}`](#get-apijobsjob_id) — Get Job
+  - [`DELETE /api/jobs/{job_id}`](#delete-apijobsjob_id) — Delete Job
   - [`GET /api/jobs/{job_id}/files/{name}`](#get-apijobsjob_idfilesname) — Job File
 - Samples
   - [`GET /api/samples`](#get-apisamples) — List Samples
@@ -577,7 +578,7 @@ Access: deviceKey (`Authorization: Bearer <device key>`).
 
 ## Jobs
 
-A capture sent for building and its result: status, metrics, package files.
+A capture sent for building and its result: status, metrics, package files; the phone deletes its maps.
 
 ### `GET /api/jobs`
 
@@ -875,6 +876,83 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 ```json
 {
   "detail": "This map was not found."
+}
+```
+
+</details>
+
+### `DELETE /api/jobs/{job_id}`
+
+**Delete Job** · `delete_job`
+
+Delete a map from the service: the job, its capture and every file of the package.
+
+Only the phone app that sent the capture can do it; a connected computer cannot. The map
+disappears from the phone and from every connected computer; the capture stays on the phone
+and can be sent again. A map being built answers 409 until its build ends. Deleting it
+again answers 404. 60 deletions an hour per phone.
+
+Access: deviceKey (`Authorization: Bearer <device key>`).
+
+| Parameter | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `job_id` | path | string | yes | The id of the job, `job_` and 12 hex digits |
+
+| Status | Meaning | Body |
+| --- | --- | --- |
+| 204 | Successful Response | — |
+| 401 | No session and no device key | [`Problem`](#problem) (`application/json`) |
+| 403 | A browser session called an operation of the phone app | [`Problem`](#problem) (`application/json`) |
+| 404 | No such job for this caller | [`Problem`](#problem) (`application/json`) |
+| 409 | The map is being built | [`Problem`](#problem) (`application/json`) |
+| 429 | Rate limit reached | [`Problem`](#problem) (`application/json`) |
+| 422 | Validation Error | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
+
+<details><summary>401 not signed in</summary>
+
+```json
+{
+  "detail": "You are not signed in. Open the sign-in page and scan its QR code with the NVC Maps app."
+}
+```
+
+</details>
+
+<details><summary>403 phone only</summary>
+
+```json
+{
+  "detail": "Only the NVC Maps app on your phone can do this."
+}
+```
+
+</details>
+
+<details><summary>404 not found</summary>
+
+```json
+{
+  "detail": "This map was not found."
+}
+```
+
+</details>
+
+<details><summary>409 being built</summary>
+
+```json
+{
+  "detail": "This map is being built. Delete it when the build has finished."
+}
+```
+
+</details>
+
+<details><summary>429 rate limit</summary>
+
+```json
+{
+  "detail": "Too many requests. Try again in a few minutes."
 }
 ```
 
