@@ -8,9 +8,9 @@ document describes the tests as they are on disk. Numbers were measured on 2026-
 | Repository | Tests | Coverage | Threshold that fails the build | Tool |
 | --- | --- | --- | --- | --- |
 | `neuralVideoCartography` | 253 | 83.1 % of `src/nvc` | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
-| `nvc-walk` | 178 | 100 % statements, branches, functions, lines | 100 % (`vite.config.ts`) | Vitest, React Testing Library, jsdom |
+| `nvc-walk` | 180 (178 Vitest + 2 browser end-to-end) | 100 % statements, branches, functions, lines | 100 % (`vite.config.ts`) | Vitest, React Testing Library, jsdom; Playwright |
 | `nvc-capture` | 209 | 93.2 % lines, 85.7 % branches | 70 % (`jest.config.js`) | jest-expo, React Native Testing Library, fast-check |
-| Total | 640 | | | |
+| Total | 642 | | | |
 
 ## Architecture Decision Record
 
@@ -65,7 +65,7 @@ CI on every push and pull request:
 | --- | --- | --- | --- |
 | SQLite in memory instead of PostgreSQL | Fast, no container | No roles, no triggers, no views, other SQL dialect; the migrations and the privilege matrix could not be tested | The database rules are business rules. A test that passes on SQLite says nothing about them. PostgreSQL 17 starts in seconds as a CI service |
 | Mocks for RabbitMQ and Redis instead of real containers | No services to start; easy to force failures | A mock repeats what the author believes the broker does, not what it does (acknowledgement, redelivery, sliding window) | Real services are used for the behaviour tests (`test_published_jobs_reach_a_worker_once_acknowledged`, `test_redis_rate_limit_is_the_same_sliding_window`). Fakes (`RecordingQueue`, `DownCache`, `MemoryCache`) are used only to force a failure the real service does not produce on demand |
-| Browser end-to-end tests in CI (Playwright or Cypress) | Test the built page, the real browser, the real server | A stack with database, queue, worker and a 3D build is needed in every run; slow; flaky on WebGL; extra suite to maintain for one developer | Not done. Screens are covered by Testing Library tests with a fetch double, and the whole API flow by scripts (`docs/api/examples/*.sh`). This is a gap, see Known Limitations |
+| Browser end-to-end tests against the whole compose stack | Tests the real server too | A stack with database, queue, worker and a 3D build in every run; slow | Chosen instead: Playwright on the built site with the service replaced by recorded answers (`nvc-walk/e2e/`). The browser, the code chunks, WebGL and the physics `.wasm` are real; the service side is covered by the integration tests and the scripts `docs/api/examples/*.sh` |
 | Detox (or Maestro) for the React Native app | Drives the real app on a simulator | Needs a built iOS app and a simulator in CI; the main screen is the ARKit camera, which a simulator does not have | The camera flow is tested at the hook and screen level with a native double. The native module is tested by hand on a phone |
 | Snapshot tests everywhere | Cheap to write, catch any change | Break on every harmless change; people accept the new snapshot without reading it; do not state what is expected | One snapshot only (`ErrorBoundary.test.tsx.snap`), where the whole output is the contract. Other tests assert named values and roles |
 | Mutation testing (mutmut, Stryker) | Shows tests that run code but check nothing | Slow on a build of meshes; needs a tuned run per repository | Not done. Thresholds plus assertions on values stand in for it. Listed as a future step |
@@ -87,7 +87,7 @@ CI on every push and pull request:
 - The service tests need three containers. Without them they are skipped on a developer
   machine, and they are an error in CI (`tests/conftest.py`), so a missing service cannot hide.
 - The suite is tied to PostgreSQL, Redis and RabbitMQ versions (17, 8.8, 4.4 in CI).
-- No browser end-to-end suite: a problem that shows only in a real browser is found by hand.
+- The browser end-to-end tests replace the service with recorded answers: a change of the service's answers is caught by the contract test, not by them.
 
 **Neutral:**
 
@@ -98,7 +98,7 @@ CI on every push and pull request:
 
 ### The test pyramid per repository
 
-Counts come from the runners (253, 178 and 209 in total). The per-file counts below come from
+Counts come from the runners (253, 178 + 2 end-to-end, and 209 in total). The per-file counts below come from
 reading the test files; a file that uses `parametrize` or `it.each` runs more cases than it
 declares, so the per-kind rows may differ from the totals by that expansion. Where this
 happens the row says so.
@@ -129,7 +129,7 @@ tests that use the `client` or `database_url` fixture use the real PostgreSQL.
 | 3D scene | 22 | `__tests__/data/scene/` | Walk scene, input, mesh conversion, camera |
 | Integration with real physics | 3 | `__tests__/data/scene/physics.test.ts` | The character stands everywhere on the 80 cm zone and crosses it edge to edge, on `__tests__/fixtures/collision.glb`, a real collision mesh from the pipeline, with the real Rapier engine |
 | Utilities | 14 | `__tests__/utils/` | Formatting, zip reading, logger, page reload, clock hook |
-| End-to-end in a browser | 0 | | Not in CI |
+| End-to-end in a real browser | 2 | `e2e/flows.e2e.ts` (Playwright, CI job `Browser e2e`) | A reviewer builds a sample map, opens the report and walks it: the physics `.wasm` loads from the build, WebGL draws, the character stands on a real pipeline mesh. The sign-in page shows the QR code and the code |
 
 The 3 physics tests are also counted in the 3D scene row.
 
@@ -290,7 +290,7 @@ badge at the top of each README.
 | A flaky service test | The test zips carried the current time in their entries, so the same capture could give different bytes | Fixed zip dates, commit `98c5360` in `neuralVideoCartography` (`bundle_bytes` in `tests/integration/test_service.py`) |
 | Pipeline changes shifting the output | A byte-for-byte comparison of the built map on four real captures (S1, R1, R2 build; N1 fails with `bad_poses`), run by hand on the developer machine | Refactors of the pipeline were checked against it. The captures and baseline are not in the repository |
 | The API reference drifting from the code | `test_the_committed_reference_is_what_the_code_generates` | The reference is regenerated with the code; the test fails otherwise |
-| The browser-built Rapier `.wasm` problem | Found only in a real browser, not by any unit test | An honest gap: it is the reason a browser end-to-end test is the first item of the future work |
+| The browser-built Rapier `.wasm` problem | Found first by hand in a real browser, not by any unit test | Led to the browser end-to-end test; re-introducing the bug makes `e2e/flows.e2e.ts` fail (checked) |
 
 ### Test architecture rationale
 
@@ -318,7 +318,7 @@ badge at the top of each README.
 | 2 | At least 70 % coverage, with numbers and a report | ✅ | 83.0 %, 100 %, 93.2 % lines; HTML reports and CI artifacts above |
 | 3 | Unit tests in isolation, FIRST principles, common and edge cases | ✅ | 125 pipeline tests in `tests/unit/`; `__tests__/data/`, `__tests__/utils/` in the clients. Edge cases: `test_capture_errors.py`, `captureZone.property.test.ts`. Time and database are controlled, tests are independent and self-validating |
 | 4 | Integration tests: API, database, auth, configuration | ✅ | 110 tests in `test_service.py`, `test_database.py`, `test_operations.py`, `test_worker_builds.py`, `test_storage_uploads.py`; the real PostgreSQL, not in-memory. Configuration: `test_demo_data_is_refused_on_a_real_address`, `test_the_build_gets_no_service_settings`, Alertmanager and Prometheus config checks in CI |
-| 5 | UI layer tests (component tests and/or end-to-end) | ✅ | 41 screen and 19 component tests in `nvc-walk`; 21 screen and 30 component tests in `nvc-capture`. No browser end-to-end (see Maximum 1) |
+| 5 | UI layer tests (component tests and/or end-to-end) | ✅ | 41 screen and 19 component tests in `nvc-walk` plus 2 Playwright end-to-end tests in a real browser; 21 screen and 30 component tests in `nvc-capture` |
 | 6 | All tests run in CI; results visible | ✅ | `.github/workflows/ci.yml` in each repository; job summaries with counts and coverage; junit and coverage artifacts |
 | 7 | Strategy described: types, tools, local run, gaps with justification | ✅ | This document |
 | 8 | Naming convention and directory structure | ✅ | Section "Directory structure and naming" |
@@ -327,7 +327,7 @@ badge at the top of each README.
 
 | # | Requirement | Status | Evidence/Notes |
 | --- | --- | --- | --- |
-| 1 | Strategy with unit, integration, component and end-to-end tests | ⚠️ | Unit, integration and component: yes. End-to-end: 2 in-app journey tests in `nvc-capture` with the native module replaced, and the scripts `docs/api/examples/*.sh` against the live stack and the Azure server, run by hand. No browser end-to-end suite in CI |
+| 1 | Strategy with unit, integration, component and end-to-end tests | ✅ | Unit (`tests/unit/`, clients' `__tests__/data`), integration (`tests/integration/` on real PostgreSQL, Redis, RabbitMQ), component and screen tests in both clients, end-to-end: Playwright in a real browser (`nvc-walk/e2e/`, CI job `Browser e2e`), 2 in-app journeys in `nvc-capture`, scripted API flows (`docs/api/examples/*.sh`) |
 | 2 | Business-critical areas; mocking, doubles, fixtures, in-memory infrastructure | ✅ | Section "Business-critical areas that are covered"; section "Fixtures and test doubles". Real containers instead of in-memory infrastructure, on purpose |
 | 3 | Complex integration: multi-service, migrations, async workflows, queues | ✅ | `test_migrations_go_down_and_up_again`, `test_schema_sql_matches_the_migrations` (`test_database.py`); `test_published_jobs_reach_a_worker_once_acknowledged`, `test_a_job_given_back_by_the_broker_is_built_again_then_given_up`, `test_queued_jobs_without_a_message_are_published_again` (`test_operations.py`); upload to worker to package in `test_worker_success_serves_package` (`test_service.py`) |
 | 4 | Property-based, mutation, snapshot or contract tests | ⚠️ | Property-based: 4 fast-check tests in `nvc-capture` only. Snapshot: 1. Contract: `test_api_docs.py` (17) and Redocly. Mutation testing: not done |
@@ -352,7 +352,7 @@ badge at the top of each README.
 
 | Limitation | Impact | Potential Solution |
 | --- | --- | --- |
-| No browser end-to-end tests in CI (no Playwright or Cypress suite) | A problem that shows only in a real browser, such as the Rapier `.wasm` loading problem, is found by hand | A Playwright test of sign-in, list and walk against the compose stack, run as a separate CI job |
+| Browser end-to-end tests use recorded service answers | A change on the service side reaches them only through the contract test | One run against the compose stack before a release |
 | The real-capture byte regression (S1, R1, R2, N1) is a local check, not in the repository or CI | A pipeline change is checked only when the developer runs it; the captures are not versioned | Commit small captures or hashes of their output as a test fixture, one baseline per platform |
 | Linux and macOS produce different map bytes (floating point) | A byte baseline holds for one platform only | Keep one baseline per platform, or compare with a tolerance |
 | No mutation testing | A test that runs code but asserts little would not be noticed | mutmut on the service rules, Stryker on the web client |
@@ -362,7 +362,7 @@ badge at the top of each README.
 | `npm audit` is not a gate in the phone app's CI | Advisories in the Expo build tooling (6 left, none critical, not in the shipped app) are checked by hand | Gate on `npm audit --omit=dev --audit-level=critical` once Expo's tooling is clean |
 | Service tests need three containers | Skipped on a machine without them (an error in CI) | Run the compose `test` profile before `pytest` (documented above) |
 
-Future work, in order: a browser end-to-end job, the committed real-capture baseline, mutation
+Future work, in order: the committed real-capture baseline, mutation
 testing of the service rules, a load script for the API.
 
 ## References

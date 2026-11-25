@@ -60,7 +60,7 @@ real PostgreSQL, Redis and RabbitMQ, the API through FastAPI, 110) and `tests/co
 document equals the code, 18); 83 % of `src/nvc` covered, the build fails below 70 %.
 Every CI run keeps `reports/junit.xml`, `reports/coverage.xml` and the HTML report
 `reports/htmlcov/` in the `service-<commit>` artifact and writes the counts to the run summary.
-The web client (178 tests, 100 %) and the phone app (209 tests, 93 %) run theirs in their own CI.
+The web client (178 tests, 100 %, plus 2 end-to-end tests in a real browser) and the phone app (209 tests, 93 %) run theirs in their own CI.
 
 Design notes: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md).
 
