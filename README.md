@@ -247,6 +247,7 @@ Rules aligned with the diploma spec:
 - No correct poses → build **fails** (no heuristic trajectory).
 - Reconstruction failure → **`fail`**; never substitute a placeholder room.
 - Export in **sensor meters**. The mesh is centered; the manifest records `centered` and `geometry_scale` 1.0. Gameplay character scale is chosen by the importer, not by this pipeline.
+- `map.glb` carries the colours of the video per vertex (linear, as glTF requires), smooth normals and one matte material (metallic 0, roughness 0.9). Without a material, engines and browsers use the glTF default, which is fully metallic and renders the map dark.
 
 ## Quality budgets (TZ §7, S1/S2 LiDAR)
 

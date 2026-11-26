@@ -1,16 +1,57 @@
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import trimesh
+from trimesh.exchange.gltf import export_glb
 
 from nvc._version import __version__
 from nvc.checksum import sha256_file
 from nvc.quality import is_centered
+from nvc.reconstruct.visuals import set_vertex_colors, vertex_colors
 from nvc.simplify.mesh import SimplifyResult
 from nvc.types.artifact import MapArtifact
 from nvc.types.config import PipelineInput
 from nvc.types.report import BuildReport, ReportStatus
+
+# The map is a matte surface coloured by its vertices. A glTF mesh without a material gets the
+# default one, fully metallic, and a metal with nothing around it to reflect renders dark: the
+# browser and the game engines would show an orange sofa brown and a white toy grey.
+MAP_MATERIAL: dict[str, Any] = {
+    "name": "nvc_map",
+    "pbrMetallicRoughness": {
+        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.9,
+    },
+}
+
+
+def linear_vertex_colors(srgb: np.ndarray) -> np.ndarray:
+    """RGBA bytes from the video (sRGB) as glTF stores vertex colours: linear, alpha as is."""
+    channels = srgb[:, :3].astype(np.float64) / 255.0
+    linear = np.where(channels <= 0.04045, channels / 12.92, ((channels + 0.055) / 1.055) ** 2.4)
+    out = np.array(srgb, dtype=np.uint8, copy=True)
+    out[:, :3] = np.round(linear * 255.0).astype(np.uint8)
+    return out
+
+
+def write_map_glb(mesh: trimesh.Trimesh, path: Path) -> None:
+    """The visual mesh with smooth normals, linear vertex colours and a matte material."""
+    surface = mesh.copy()
+    colors = vertex_colors(surface, stored_only=True)
+    if colors is not None:
+        set_vertex_colors(surface, linear_vertex_colors(colors))
+
+    def matte(tree: dict[str, Any]) -> None:
+        tree["materials"] = [MAP_MATERIAL]
+        for gltf_mesh in tree.get("meshes", []):
+            for primitive in gltf_mesh["primitives"]:
+                primitive["material"] = 0
+
+    path.write_bytes(export_glb(surface, include_normals=True, tree_postprocessor=matte))
 
 
 def export_artifact(
@@ -34,7 +75,7 @@ def export_artifact(
     bounds_json = output_dir / "bounds.json"
     report_json = output_dir / "report.json"
 
-    simplify_result.visual_mesh.export(map_glb)
+    write_map_glb(simplify_result.visual_mesh, map_glb)
     simplify_result.collision_mesh.export(collision_glb)
 
     bounds = _bounds_from_mesh(simplify_result.visual_mesh)
