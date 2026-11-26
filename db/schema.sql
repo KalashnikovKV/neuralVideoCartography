@@ -631,3 +631,12 @@ END
 $$;
 COMMENT ON FUNCTION delete_phone_job(uuid, text) IS 'Delete a job of this phone with its capture and results; returns the object-store keys to delete, no rows when the phone has no such job.';
 GRANT EXECUTE ON FUNCTION delete_phone_job(uuid, text) TO app_write;
+
+-- Migration 0007: Which version of the capture terms the user accepted before sending a capture.
+-- The phone app shows the capture terms on first launch (own place or the owner's permission,
+-- no people, documents or screens in the frame) and sends the version the user accepted with
+-- every capture; the web dialog does the same with its consent checkbox. The version is the date
+-- of the text, so a capture shows which wording its sender agreed to.
+ALTER TABLE captures ADD COLUMN terms_version text
+    CHECK (terms_version ~ '^\d{4}-\d{2}-\d{2}$');
+COMMENT ON COLUMN captures.terms_version IS 'Date of the capture terms the sender accepted (YYYY-MM-DD); empty for sample captures and captures sent before the terms were asked.';

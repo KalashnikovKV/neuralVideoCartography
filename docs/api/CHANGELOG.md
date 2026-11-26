@@ -6,6 +6,17 @@ The release notes of the HTTP contract of the NVC Maps job service. The format f
 [Semantic Versioning](https://semver.org/) as [concepts/versioning.md](concepts/versioning.md)
 describes. How a change is made is in the same page.
 
+## [1.3.0] - 2026-11-26
+
+### Added
+
+- `POST /api/jobs` takes the optional form field `terms`: the version (date, `YYYY-MM-DD`) of the
+  capture terms the user accepted (own place or the owner's permission, no people, documents or
+  screens in the frame). The phone app asks for them on first launch, the web dialog with its
+  consent checkbox; the service keeps the version with the capture (migration 0007) as the
+  record of that consent. Another format answers `422`. A request without the field works as
+  before.
+
 ## [1.2.1] - 2026-11-25
 
 ### Changed

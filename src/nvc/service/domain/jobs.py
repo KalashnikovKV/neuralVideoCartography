@@ -181,10 +181,12 @@ class JobService:
 
     # --- Adding a capture ---------------------------------------------------------------
 
-    def upload(self, owner_id: str, stream: BinaryIO) -> Added:
+    def upload(self, owner_id: str, stream: BinaryIO, terms_version: str | None = None) -> Added:
         """Queue a capture bundle (zip) received as a stream.
 
         The upload is written once, on the store's volume, and renamed under its key.
+        ``terms_version`` is the date of the capture terms the sender accepted; it is kept with
+        a new capture (a capture sent again keeps the version it was first sent with).
         """
         self._check_room(owner_id)
         with self.store.incoming() as path:
@@ -202,7 +204,16 @@ class JobService:
             job_id = new_job_id()
             key = f"captures/{job_id}.zip"
             self.store.adopt(key, path)
-        return self._add(owner_id, job_id, key, sha, "upload", size_bytes=size, **contents.info)
+        return self._add(
+            owner_id,
+            job_id,
+            key,
+            sha,
+            "upload",
+            size_bytes=size,
+            terms_version=terms_version,
+            **contents.info,
+        )
 
     def samples(self, owner_id: str) -> list[Sample]:
         with self.units.begin() as db:

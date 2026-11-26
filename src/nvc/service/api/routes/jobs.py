@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Path, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Path, Query, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import TypeAdapter
 
@@ -118,7 +118,14 @@ def added_out(added: Added, response: Response) -> schemas.Job:
                 "msg": "Value error, Expected UploadFile, received: <class 'str'>",
                 "input": "a text field",
                 "ctx": {"error": {}},
-            }
+            },
+            bad_terms={
+                "type": "string_pattern_mismatch",
+                "loc": ["body", "terms"],
+                "msg": "String should match pattern '^\\d{4}-\\d{2}-\\d{2}$'",
+                "input": "yesterday",
+                "ctx": {"pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+            },
         ),
     },
 )
@@ -132,6 +139,16 @@ def create_job(
             "up to 400 MB."
         ),
     ),
+    terms: str | None = Form(
+        default=None,
+        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        description=(
+            "The version (date) of the capture terms the user accepted: own place or the "
+            "owner's permission, no people, documents or screens in the frame. Kept with the "
+            "capture as the record of that consent."
+        ),
+        examples=["2026-11-26"],
+    ),
     who: Caller = Depends(caller),
     ctx: AppContext = Depends(context),
 ) -> schemas.Job:
@@ -142,7 +159,7 @@ def create_job(
     """
     ctx.jobs.check_uploader(who)
     ctx.throttle("uploads", who.owner_id)
-    return added_out(ctx.jobs.upload(who.owner_id, bundle.file), response)
+    return added_out(ctx.jobs.upload(who.owner_id, bundle.file, terms), response)
 
 
 STATUSES = "'queued', 'running', 'success' or 'fail'"

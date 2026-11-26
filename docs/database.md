@@ -250,9 +250,10 @@ The service has no accounts: no names, e-mails or phone numbers are collected fo
 Owners are pseudonymous (`uuid` plus a hash of the device key). The only personal data in the
 database is the e-mail in `erasure_requests`. A user deletes a map from the phone app (My maps →
 ⋯ → Delete from service, `DELETE /api/jobs/{id}`): the function `delete_phone_job` removes the
-job, its capture and the file rows at once, and the files go right after. A user who no longer
-has the phone asks by e-mail (GDPR Art. 17, business analysis section 2.8) and the service team
-records the request:
+job, its capture and the file rows at once, and the files go right after. Without the phone the
+data goes by itself 90 days after the map was last opened, as the privacy notice of both apps
+says. An erasure request that reaches the team in another way (GDPR Art. 17, business analysis
+section 2.8) is recorded and carried out:
 
 ```bash
 nvc-service erasure-add --email user@example.com --job job_1a2b3c4d5e6f
@@ -263,6 +264,12 @@ nvc-service erasure-list         # masked e-mails, due dates and states
 `app_read` has no access to the table, only to `erasure_requests_masked`, where the e-mail is
 masked by `mask_email`. `app_write` sees the full address because the team has to answer it.
 Captures and packages are deleted 90 days after the last opening (`nvc-service purge`).
+
+Before sending a capture the user accepts the capture terms: they record their own place or have
+the owner's permission, and there are no people, documents or screens in the frame. The phone app
+asks once on first launch and again when the text changes; the web dialog asks with a checkbox.
+The version of the text (its date) is kept in `captures.terms_version`, so each capture shows
+what its sender agreed to.
 
 Connecting a computer needs no e-mail or account either. The login page shows a QR code and an
 8-character code; the phone app approves one of them; the browser that holds the third secret
@@ -298,6 +305,7 @@ reviewer; the workspace is removed after 7 days.
 | 0004 | `pairings`: connecting a computer by QR code or typed code; public id and browser of sessions | 2026-11-15 |
 | 0005 | Reviewer workspaces (`guest` owners and links), retention of reviewer workspaces | 2026-11-15 |
 | 0006 | `delete_phone_job`: a phone deletes one of its maps | 2026-11-25 |
+| 0007 | `captures.terms_version`: the capture terms the sender accepted | 2026-11-26 |
 
 ## 10. Test data
 
@@ -503,6 +511,7 @@ An uploaded capture bundle (zip): video, camera poses, metadata and LiDAR depth 
 | `storage_key` | text | no | UQ |  | Key of the zip in the object store. |
 | `uploaded_at` | timestamp with time zone | no |  | now() | When the capture was received. |
 | `note` | text | yes |  |  | What a sample capture shows and what the reviewer should expect; empty for other captures. |
+| `terms_version` | text | yes |  |  | Date of the capture terms the sender accepted (YYYY-MM-DD); empty for sample captures and captures sent before the terms were asked. |
 
 Checks:
 
@@ -513,6 +522,7 @@ Checks:
 - `CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text))`
 - `CHECK ((size_bytes > 0))`
 - `CHECK ((storage_key ~ '^captures/'::text))`
+- `CHECK ((terms_version ~ '^\d{4}-\d{2}-\d{2}$'::text))`
 - `CHECK ((video_height > 0))`
 - `CHECK ((video_width > 0))`
 

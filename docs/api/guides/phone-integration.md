@@ -52,11 +52,15 @@ curl -s -H "Authorization: Bearer $KEY" $BASE/api/session
 
 The capture is one zip with `video.mp4`, `poses.json`, `metadata.json` and `depth/index.json`
 with its depth frames, at the root or in one folder; at most 400 MB. Send it as the multipart
-field `bundle`:
+field `bundle`, with the version of the capture terms the user accepted in the field `terms`:
 
 ```bash
-curl -s -i -H "Authorization: Bearer $KEY" -F bundle=@capture.zip $BASE/api/jobs
+curl -s -i -H "Authorization: Bearer $KEY" -F bundle=@capture.zip -F terms=2026-11-26 $BASE/api/jobs
 ```
+
+The app shows the terms (own place or the owner's permission, no people, documents or screens in
+the frame) on first launch and again when their text changes; the service keeps the version with
+the capture as the record of that consent.
 
 [`POST /api/jobs`](../reference/endpoints.md#post-apijobs). The answer is a
 [`Job`](../reference/endpoints.md#job). A new job is queued:

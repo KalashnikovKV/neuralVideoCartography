@@ -2,7 +2,7 @@
 
 How the NVC Maps API fits into the service around it. The per-endpoint reference is in
 [reference/endpoints.md](reference/endpoints.md); the design of the service itself is in
-[../backend.md](../backend.md) and [../VISION_AND_ARCHITECTURE.md](../VISION_AND_ARCHITECTURE.md).
+[../backend.md](../backend.md) and the pipeline sections of the [README](../../README.md#pipeline).
 
 ## System context
 

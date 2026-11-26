@@ -371,7 +371,7 @@ with self.units.begin() as db:
 ## References
 
 - `docs/database.md` — schema, roles, indexes, retention and erasure
-- `docs/VISION_AND_ARCHITECTURE.md` — the pipeline and its contracts
+- `README.md` (sections Pipeline, Quality budgets, Capture contract) — the pipeline and its contracts
 - `README.md` — commands, the local stack, tests
 - `deploy/monitoring/README.md` — Prometheus, Alertmanager, Grafana, Telegram alerts
 - `../nvc-walk/docs/frontend.md` — the browser client

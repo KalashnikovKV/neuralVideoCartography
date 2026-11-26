@@ -156,6 +156,24 @@ def test_same_capture_after_a_failure_is_built_again(
     assert worker.claim(engine, job_id)
 
 
+def test_a_capture_keeps_the_version_of_the_terms_its_sender_accepted(
+    client: TestClient, settings: Settings
+) -> None:
+    phone = device(client)
+    agreed = client.post(
+        "/api/jobs",
+        files={"bundle": ("capture.zip", bundle_bytes(), "application/zip")},
+        data={"terms": "2026-11-26"},
+        headers=phone,
+    ).json()["id"]
+    unknown = upload(client, bundle_bytes(salt="before the terms"), phone).json()["id"]
+    with connect(settings.database_url).begin() as conn:
+        rows = conn.execute(
+            text("SELECT j.id, c.terms_version FROM jobs j JOIN captures c ON c.id = j.capture_id")
+        ).all()
+    assert {row.id: row.terms_version for row in rows} == {agreed: "2026-11-26", unknown: None}
+
+
 def test_one_time_link_signs_in_once_and_only_by_post(
     client: TestClient, settings: Settings
 ) -> None:

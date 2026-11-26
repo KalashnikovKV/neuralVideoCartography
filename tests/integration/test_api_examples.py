@@ -30,6 +30,11 @@ MISTAKES: dict[tuple[str, str], tuple[str, str, dict[str, Any]]] = {
     ("disconnect_computer", "not_a_number"): ("DELETE", "/api/computers/abc", {}),
     ("redeem_login_link", "no_token"): ("POST", "/api/auth/redeem", {"json": {}}),
     ("create_job", "not_a_file"): ("POST", "/api/jobs", {"data": {"bundle": "a text field"}}),
+    ("create_job", "bad_terms"): (
+        "POST",
+        "/api/jobs",
+        {"data": {"terms": "yesterday"}, "files": {"bundle": ("capture.zip", b"zip")}},
+    ),
     ("list_jobs", "unknown_status"): ("GET", "/api/jobs", {"params": {"status": "done"}}),
     ("build_sample", "not_a_number"): ("POST", "/api/samples/abc/build", {}),
 }

@@ -23,7 +23,7 @@ document and the entry point: the table of contents below lists every file of th
 | Examples | [examples/README.md](examples/README.md) | Runnable scripts and real answers captured from the service |
 
 Related: the back-end criterion [../backend.md](../backend.md), the system design
-[../VISION_AND_ARCHITECTURE.md](../VISION_AND_ARCHITECTURE.md).
+the pipeline sections of the [README](../../README.md#pipeline).
 
 ## Architecture Decision Record
 
@@ -172,7 +172,7 @@ redocly.yaml                lint rules (Redocly recommended set)
 | Schemas | PascalCase | `Job`, `PairingStatus`, `BundleRejected` |
 | Examples | named by the situation | `missing_parts`, `not_a_zip`, `rate_limit`, `busy` |
 
-**Versioning approach:** `info.version` of the document (now `1.2.1`) follows Semantic
+**Versioning approach:** `info.version` of the document (now `1.3.0`) follows Semantic
 Versioning and is not part of the URL. See [concepts/versioning.md](concepts/versioning.md).
 
 **Formatting rules**
@@ -264,4 +264,4 @@ job state diagram, dependency map. The sign-in flows are told step by step in
 - [RFC 9110: HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110)
 - [Redocly CLI](https://redocly.com/docs/cli/), [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), [Semantic Versioning](https://semver.org/)
 - Code: `src/nvc/service/apidoc.py`, `src/nvc/service/api/openapi.py`, `tests/contract/test_api_docs.py`, `redocly.yaml`
-- [../backend.md](../backend.md), [../VISION_AND_ARCHITECTURE.md](../VISION_AND_ARCHITECTURE.md)
+- [../backend.md](../backend.md), [the README's pipeline sections](../../README.md#pipeline)

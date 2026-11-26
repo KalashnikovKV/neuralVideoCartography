@@ -1,4 +1,4 @@
-# NVC Maps API 1.2.1 — endpoint reference
+# NVC Maps API 1.3.0 — endpoint reference
 
 Generated from the code by `nvc-service api-docs`; do not edit by hand. The same content as [`openapi.json`](openapi.json) (OpenAPI 3.1.0), which Swagger UI shows at `/api/docs` when the service runs with `NVC_API_DOCS=1`.
 
@@ -802,6 +802,7 @@ Access: deviceKey (`Authorization: Bearer <device key>`) or browserSession (cook
 
 Request body (`multipart/form-data`): [`Body_create_job`](#body_create_job).
 - `bundle`: The capture as one zip: `video.mp4`, `poses.json`, `metadata.json` and `depth/index.json` with its depth frames, at the root or in one folder; up to 400 MB.
+- `terms`: The version (date) of the capture terms the user accepted: own place or the owner's permission, no people, documents or screens in the frame. Kept with the capture as the record of that consent.
 
 | Status | Meaning | Body |
 | --- | --- | --- |
@@ -975,6 +976,29 @@ Request body (`multipart/form-data`): [`Body_create_job`](#body_create_job).
       "input": "a text field",
       "ctx": {
         "error": {}
+      }
+    }
+  ]
+}
+```
+
+</details>
+
+<details><summary>422 bad terms</summary>
+
+```json
+{
+  "detail": [
+    {
+      "type": "string_pattern_mismatch",
+      "loc": [
+        "body",
+        "terms"
+      ],
+      "msg": "String should match pattern '^\\d{4}-\\d{2}-\\d{2}$'",
+      "input": "yesterday",
+      "ctx": {
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
       }
     }
   ]
@@ -1431,6 +1455,7 @@ Access: open: no credentials.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `bundle` | string | yes | The capture as one zip: `video.mp4`, `poses.json`, `metadata.json` and `depth/index.json` with its depth frames, at the root or in one folder; up to 400 MB. |
+| `terms` | string \| null | no | The version (date) of the capture terms the user accepted: own place or the owner's permission, no people, documents or screens in the frame. Kept with the capture as the record of that consent. |
 
 ### BundleProblem
 

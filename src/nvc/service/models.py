@@ -46,6 +46,7 @@ class Capture(Base):
     storage_key: Mapped[str]
     uploaded_at: Mapped[datetime]
     note: Mapped[str | None]
+    terms_version: Mapped[str | None]
 
 
 class Job(Base):

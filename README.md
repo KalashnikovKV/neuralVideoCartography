@@ -74,7 +74,6 @@ Every CI run keeps `reports/junit.xml`, `reports/coverage.xml` and the HTML repo
 `reports/htmlcov/` in the `service-<commit>` artifact and writes the counts to the run summary.
 The web client (178 tests, 100 %, plus 2 end-to-end tests in a real browser) and the phone app (249 tests, 98 %) run theirs in their own CI.
 
-Design notes: [VISION_AND_ARCHITECTURE.md](docs/VISION_AND_ARCHITECTURE.md).
 
 ## Service (API + worker)
 

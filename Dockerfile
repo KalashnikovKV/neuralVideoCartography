@@ -7,7 +7,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libgomp1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 # Dependencies in their own layer, from pyproject.toml alone: a code change does not
 # download Open3D and OpenCV again; the pip cache mount keeps wheels between builds.
 # The base image's pip has published advisories: the image ships a current one.

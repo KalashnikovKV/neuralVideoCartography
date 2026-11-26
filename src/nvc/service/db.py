@@ -119,6 +119,7 @@ captures = Table(
     Column("storage_key", Text, nullable=False),
     _at("uploaded_at", defaulted=True),
     Column("note", Text),
+    Column("terms_version", Text),
 )
 
 jobs = Table(
