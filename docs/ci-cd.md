@@ -132,12 +132,14 @@ flowchart LR
         direction LR
         WC[Check<br/>npm audit, typecheck, lint,<br/>format, vitest 100 %] --> WB[Build<br/>vite build]
         WC --> WI[Docker image<br/>build, nginx -t]
+        WC --> WE[Browser e2e<br/>vite build, Playwright]
+        WE -.-> WEA[(e2e-report-sha)]
         WB -.-> WBA[(web-sha<br/>dist/)]
     end
 
     subgraph APP["nvc-capture: ci.yml"]
         direction LR
-        AL[Lint<br/>expo lint, tsc] --> AT[Test<br/>jest, coverage 70 %]
+        AL[Lint<br/>expo lint, prettier, tsc] --> AT[Test<br/>jest, coverage 70 %]
         AT --> AB[Bundle<br/>expo export] --> AI[iOS<br/>prebuild, xcodebuild] --> AP[Publish<br/>check artifacts]
         AT -.-> ATA[(coverage)]
         AB -.-> ABA[(ios-js-bundle)]
@@ -211,6 +213,8 @@ The `monitoring` job has no dependants and no dependencies: it runs in parallel 
 | | Keep the built site | Uploads `dist/` as `web-${{ github.sha }}`, 30 days | Build artifact |
 | `image` (Docker image), needs `check` | Build the web image | `docker build --tag "nvc-walk:${GITHUB_SHA::12}"` with the same two labels | The multi-stage Dockerfile builds |
 | | Check the nginx config | `docker run ... /docker-entrypoint.sh nginx -t` with `NVC_API_URL=http://127.0.0.1:8000` | Runs the real entrypoint (it fills the config template) and tests the result |
+| `e2e` (Browser e2e), needs `check` | Install Chromium, Build, End-to-end tests | `npx playwright install --with-deps chromium`, `npm run build`, `npm run test:e2e` | The built site in a real browser with WebGL and the physics `.wasm`; the service is replaced by recorded answers |
+| | Keep the report (`if: always()`) | Uploads `e2e-report/` and `test-results/` as `e2e-report-${{ github.sha }}`, 30 days | The report survives a failed run |
 
 #### nvc-capture (`.github/workflows/ci.yml`, workflow name `CI`)
 
@@ -220,6 +224,7 @@ The jobs form a chain, each `needs:` the one before.
 | --- | --- | --- | --- |
 | `lint` (Lint) | Install dependencies | `npm ci` with `setup-node` npm cache | Exact versions |
 | | Lint | `npm run lint` (`expo lint --max-warnings 0`) | A warning fails the build |
+| | Formatting | `npm run format:check` (`prettier --check .`) | One code style, checked, not changed |
 | | Type check | `npm run typecheck` (`tsc --noEmit`) | Type errors fail the build |
 | `test` (Test), needs `lint` | Test | `npm test` (`jest --coverage --watchman=false`) with a JSON test report and a JSON coverage summary | Unit, screen and property tests; `coverageThreshold.global` of 70 % in `jest.config.js` fails the step below it |
 | | Summary (`if: always()`) | Writes the test counts and the coverage to the job summary | Numbers on the run page, not only in the log |
@@ -312,9 +317,10 @@ before a deploy.
   are artifacts. `nvc-walk` and `nvc-capture` write the same kind of summary from the JSON
   reports of vitest and jest.
 - **Coverage thresholds.** `neuralVideoCartography`: 70 % (`fail_under` in `pyproject.toml`);
-  measured on 2026-11-19: 234 tests, 80.7 %. `nvc-walk`: 100 % statements, branches, functions
-  and lines (`vite.config.ts`); 166 tests, 100 %. `nvc-capture`: 70 % statements, branches,
-  functions and lines (`jest.config.js`); 209 tests, 93.2 % of lines.
+  273 tests, 88.0 %. `nvc-walk`: 100 % statements, branches, functions and lines
+  (`vite.config.ts`); 185 tests and 2 browser end-to-end tests, 100 %. `nvc-capture`: 70 %
+  statements, branches, functions and lines (`jest.config.js`); 266 tests, 98.3 % of lines
+  (figures as in `docs/testing.md`).
 - **Deploy errors.** `deploy` stops before anything is shipped if a tree is not committed or CI
   is not green. `set -euo pipefail` stops the script on any failing command. A failed
   `docker compose` build or a failed `migrate` (the API waits for it) stops the update. After
@@ -392,12 +398,12 @@ Legend: ✅ fully implemented, ⚠️ partially, ❌ not implemented.
 | 3 | Doc: what is automated and why, each stage | ✅ | Section What Each Stage Automates and Why, one table per repository and for `server.sh` |
 | 4 | Doc: list of artifacts | ✅ | Section Artifacts |
 | 5 | Doc: description of environments (Dev, Test, Production) | ✅ | Section Environments |
-| 6 | CI has at least 3 stages | ✅ | Backend: Lint, Test, API document, Monitoring config, Docker image. Web: Check, Build, Docker image. Phone: Lint, Test, Bundle, iOS, Publish |
+| 6 | CI has at least 3 stages | ✅ | Backend: Lint, Test, API document, Monitoring config, Docker image. Web: Check, Build, Docker image, Browser e2e. Phone: Lint, Test, Bundle, iOS, Publish |
 | 7 | Code checks: lint | ✅ | `ruff check` (`neuralVideoCartography/.github/workflows/ci.yml`, job `lint`); `npm run lint` in `nvc-walk` job `check` and `nvc-capture` job `lint` |
-| 8 | Code checks: format check | ⚠️ | `ruff format --check` (backend) and `prettier --check` (`nvc-walk`). `nvc-capture` has no format check |
+| 8 | Code checks: format check | ✅ | `ruff format --check` (backend), `prettier --check` (`nvc-walk` and `nvc-capture`) |
 | 9 | Build | ✅ | `pip wheel` and `docker build` (backend), `npm run build` and `docker build` (web), `expo export` and `xcodebuild` (phone) |
 | 10 | Testing: unit tests | ✅ | `pytest` (backend), `vitest` (web), `jest` (phone) |
-| 11 | Testing: e2e or integration, if available | ✅ | Backend tests run against real PostgreSQL, Redis and RabbitMQ service containers. No browser e2e tests exist in the project |
+| 11 | Testing: e2e or integration, if available | ✅ | Backend tests run against real PostgreSQL, Redis and RabbitMQ service containers; `nvc-walk` job `Browser e2e` runs two Playwright tests on the built site |
 | 12 | CD, at least one type: server, Docker, cloud | ✅ | `deploy/azure/server.sh deploy`: SSH to an Azure VM and Docker Compose |
 | 13 | CD may be manual | ✅ | Manual by design, with an automatic CI gate (Continuous Delivery section) |
 | 14 | Starts automatically on push | ✅ | `on: push` in all three workflows (backend: `main` only) |
@@ -417,7 +423,7 @@ Legend: ✅ fully implemented, ⚠️ partially, ❌ not implemented.
 | 28 | At least one static security analysis | ✅ | `pip-audit` (backend `test`), `npm audit --omit=dev` (web `check`) |
 | 29 | Not allowed: manual upload of artifacts | ✅ | Artifacts are uploaded by `actions/upload-artifact`; the code reaches the server through the script |
 | 30 | Not allowed: secrets in the repository | ✅ | `.env` is not committed; secrets are created on the server |
-| 31 | Not allowed: config as one command in one job | ✅ | 5, 3 and 5 jobs with several named steps each |
+| 31 | Not allowed: config as one command in one job | ✅ | 5, 4 and 5 jobs with several named steps each |
 | 32 | Not allowed: no tests | ✅ | Tests run in all three pipelines |
 | 33 | Not allowed: no pipeline documentation | ✅ | This document, comments in the YAML and `deploy/monitoring/README.md` |
 | 34 | Not allowed: fully manual deployment without automation | ✅ | The deploy is one script with checks, shipping, migrations and a health check |
@@ -447,7 +453,7 @@ Directions 2 and 4 are covered, directions 1 and 3 partly.
 | 3.5 | Slack, Teams or Discord notifications about pipeline status | ❌ | None. GitHub e-mails the owner about failed runs; Alertmanager handles service alerts, not pipeline status |
 | **Direction 4: Quality gates** | | | |
 | 4.1 | SonarQube or SonarCloud analysis | ❌ | Not done, by choice |
-| 4.2 | Test coverage > 70 % | ✅ | Enforced in CI: backend `fail_under = 70` (`pyproject.toml`; measured 80.7 %), web 100 % (`vite.config.ts`; measured 100 %), phone 70 % (`jest.config.js`; measured 93.2 % of lines). Note: 70 % is "at least 70", not strictly above, for backend and phone |
+| 4.2 | Test coverage > 70 % | ✅ | Enforced in CI: backend `fail_under = 70` (`pyproject.toml`; measured 88.0 %), web 100 % (`vite.config.ts`; measured 100 %), phone 70 % (`jest.config.js`; measured 98.3 % of lines). Note: 70 % is "at least 70", not strictly above, for backend and phone |
 | 4.3 | Code smells, bugs, vulnerabilities | ⚠️ | ruff and ESLint for code problems, `pip-audit` and `npm audit` for vulnerabilities; no Sonar-style report. The phone app has no audit step |
 | 4.4 | PR rule: successful pipeline required | ❌ | No branch protection. `gh api repos/KalashnikovKV/<repo>/branches/main/protection` answers HTTP 403 "Upgrade to GitHub Pro or make this repository public" for all three repositories, so the feature is not available on this plan. The deploy script is the gate instead: it requires green CI |
 | 4.5 | PR rule: code review required | ❌ | Same reason. The project has one developer |
@@ -469,7 +475,6 @@ Directions 2 and 4 are covered, directions 1 and 3 partly.
 | `neuralVideoCartography/Dockerfile` is single-stage | The image contains the build tooling of pip; larger than it needs to be (the size is printed in the CI summary, not limited) | Split into a build stage that makes wheels and a runtime stage |
 | Docker image builds have no layer cache in CI | The image job rebuilds the dependency layer on each run | `docker/build-push-action` with `cache-from`/`cache-to` type `gha` |
 | No static analysis platform (SonarQube/SonarCloud), no secret scanning, no image scanning, no dependency update bot | Smells and some vulnerability classes are not reported; the phone app has no `npm audit` | Add `npm audit` to `nvc-capture`, a container scan such as Trivy, and Dependabot |
-| No format check in the phone app | Style is not checked in `nvc-capture` | Prettier or an ESLint format rule in `nvc-capture` |
 | Artifact retention is not set for some artifacts (`api-reference`, `coverage`, `ios-js-bundle`, `ios-simulator-app`) | They live for the GitHub default | Add `retention-days` |
 | The phone app is not distributed by CI | The `Publish` job only checks the artifacts; installing on a device is manual (free signing profile valid 7 days) | Needs a paid Apple developer account for TestFlight and signing secrets in GitHub |
 | No Kubernetes, no Terraform/Pulumi/Ansible, no pipeline notifications | The environment is in Bicep only; CI does not deploy it or run `what-if` (no Azure login in GitHub) | A Discord or Slack webhook step on failure; `what-if` in CI with OIDC login if cloud credentials are ever allowed in GitHub |

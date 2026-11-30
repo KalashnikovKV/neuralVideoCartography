@@ -45,15 +45,15 @@ support; no superuser at run time. The schema is created only by migrations.
 
 | Alternative | Pros | Cons | Why not chosen |
 |-------------|------|------|----------------|
-| SQLite (the service used it before) | No server, one file | No roles, no `SKIP LOCKED` for several workers, weak typing | Cannot hold the access and concurrency rules |
+| SQLite (the service used it before) | No server, one file | No roles, one writer at a time, weak typing | Cannot hold the access and concurrency rules |
 | MongoDB | Flexible documents for the build report | Integrity between captures, jobs and files falls on the code; no transactional status rules | The data is relational and the rules matter more than flexibility |
 | PostgreSQL with the report as one JSON column | Fewer tables | Metrics without types or checks; not 3NF | Metrics are queried and checked against budgets, so they need columns |
-| A separate queue (Redis, RabbitMQ) | Mature queue features | A second store to keep consistent with job rows | The job table with `SKIP LOCKED` is the queue; one transaction covers status and results |
+| The queue only in RabbitMQ, without a job status in the database | No second record of the job | A redelivered message could start a second build; the status and the results would not be in one transaction | RabbitMQ delivers job ids (`docs/backend.md`), but the `jobs` row decides: a worker claims a job with a conditional `UPDATE`, and the status and results are written in one transaction |
 
 **Consequences.**
 
 - Positive: rules are checked for every writer, not only for the API; a successful job always
-  has its metrics and files (one transaction); several workers share the queue safely; the
+  has its metrics and files (one transaction); several workers can take ids from one RabbitMQ queue, and a job is still built once; the
   support role sees only views and masked e-mails.
 - Negative: the service needs PostgreSQL even for a local run (Docker); roles must be created
   on a new server before the migrations (`db/init/01-roles.sh` or the hosting console).
@@ -67,8 +67,8 @@ a package file belongs to one successful job. These rules are expressed as keys,
 and triggers and checked by the database for every writer: the API, the worker and the
 service team's commands. PostgreSQL also gives what the service needs beyond that:
 
-- `SELECT … FOR UPDATE SKIP LOCKED`, so several workers take jobs from one queue table
-  without taking the same job twice;
+- conditional `UPDATE … RETURNING`, so a job id that RabbitMQ delivers twice is built once:
+  only one worker can move a job from `queued` to `running`;
 - partial indexes for the queue and the "one unfinished job per capture" rule;
 - roles and grants down to a single view or function;
 - transactional DDL, so a failed migration leaves no half-built schema.
@@ -158,7 +158,7 @@ Data types follow the meaning: `uuid` for owners, `bigint` identity for internal
 | Step | What happens in one transaction |
 |------|---------------------------------|
 | Upload | Insert the capture and its job. The unique key `(owner_id, sha256)` makes a parallel upload of the same zip fail and return the job created by the other request |
-| Worker takes a job | `SELECT … FOR UPDATE SKIP LOCKED` on the oldest queued job, then set it to `running` |
+| Worker takes a job | RabbitMQ delivers the job id; `UPDATE jobs SET status = 'running' … WHERE id = … AND status = 'queued' RETURNING …` claims it. A job still marked `running` is taken again only when the broker redelivers it and its start is older than the stale limit |
 | Success | Insert metrics, warnings, check results and file rows, set the status to `success`. A reader never sees a successful job without its files |
 | Over budget | Insert check results and set the status to `fail` with `over_budget` |
 | Purge, erasure, a phone deletes a map | The function deletes rows and returns the file keys; the files are deleted after commit, so a failure can leave a stray file but never a row without its file. `delete_phone_job` locks the jobs of the capture first, so the worker cannot take one while it is deleted, and a job the worker took first is refused |
@@ -216,7 +216,7 @@ How it is kept true:
 | `captures_owner_sha256_key` (unique) | "Has this phone sent this zip before?" on every upload; also lists an owner's captures |
 | `jobs_capture_idx (capture_id, created_at DESC)` | Newest job of a capture; foreign key lookups when a capture is deleted |
 | `jobs_one_active_per_capture` (unique, partial: queued or running) | Rule: a capture is built by at most one job at a time |
-| `jobs_queue_idx (created_at)`, partial: queued | The worker's "oldest queued job"; stays small because finished jobs are not in it |
+| `jobs_queue_idx (created_at)`, partial: queued | Queued jobs, oldest first: the worker publishes them again when the RabbitMQ queue is empty, so a job whose message was lost is still built; stays small because finished jobs are not in it |
 | `jobs_last_opened_idx` | Retention: jobs not opened for 90 days |
 | `job_checks_check_idx (check_code, passed)` | "Which jobs failed Q3?" across the many-to-many table |
 | `job_events_job_idx (job_id, at)` | History of one job |
@@ -393,7 +393,7 @@ applicable with the reason.
 
 | Limitation | Impact | Potential solution |
 |------------|--------|--------------------|
-| One build worker in Compose | Builds wait in the queue one by one (about 12 s each) | Start more worker containers: the queue already uses `SKIP LOCKED` |
+| One build worker in Compose | Builds wait in the queue one by one (about 12 s each) | Start more worker containers: they share the RabbitMQ queue, and the conditional claim keeps one build per job |
 | Files are deleted after the database commit | A failure in between can leave a stray file in the object store | A periodic sweep of keys that have no row |
 | Roles are created outside the migrations | A new server needs `01-roles.sh` or the console first | Keep the script as the single source; migration 0002 stops with a clear message if roles are missing |
 | Erasure requests are recorded with the CLI | No form for the user; the team enters the e-mail | Acceptable without an admin panel (business analysis 2.3) |
@@ -401,7 +401,7 @@ applicable with the reason.
 
 ## 14. References
 
-- PostgreSQL 17 documentation: constraints, privileges on views and functions, `SELECT … FOR UPDATE SKIP LOCKED`, `SECURITY DEFINER` functions.
+- PostgreSQL 17 documentation: constraints, privileges on views and functions, `UPDATE … RETURNING`, `SECURITY DEFINER` functions.
 - Alembic and SQLAlchemy 2.0 documentation.
 - Regulation (EU) 2016/679 (GDPR), Art. 5, 6, 17.
 - Code: [`src/nvc/service/db.py`](../src/nvc/service/db.py), [`api/`](../src/nvc/service/api/), [`worker.py`](../src/nvc/service/worker.py), [`migrate.py`](../src/nvc/service/migrate.py).

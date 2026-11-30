@@ -55,8 +55,8 @@ set up). Every part is its own container
 - Routes contain no SQL, no rules and no transactions: a rule changes in `domain/`, a query in
   `repositories/`; the domain services open the units of work.
 - The OpenAPI document is generated from the code; the browser client generates its types from it.
-- Tests run against a real PostgreSQL with the real roles, triggers and views (270 tests,
-  82 % coverage).
+- Tests run against a real PostgreSQL with the real roles, triggers and views (273 tests,
+  88 % coverage).
 
 **Negative:**
 
@@ -311,7 +311,7 @@ with self.units.begin() as db:
 | 7   | Global error handling                         | ✅     | `api/errors.py` for domain errors, `logs.RequestContext` for the rest                                    |
 | 8   | Structured logging                            | ✅     | JSON lines with request id or job id (`logs.py`)                                                         |
 | 9   | Production deployment, reachable from outside | ✅     | Azure VM, https://nvc-maps.polandcentral.cloudapp.azure.com, Let's Encrypt; `deploy/azure/server.sh`   |
-| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 270 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` 82 %, fails under 70 % (CI)            |
+| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 273 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` 88 %, fails under 70 % (CI)            |
 | 11  | No paid libraries                             | ✅     | All dependencies are open source                                                                         |
 | 12  | No vulnerable packages                        | ✅     | `pip-audit` clean; runs in CI; floors in `pyproject.toml` close past advisories                          |
 | 13  | Version control                               | ✅     | Git history on GitHub                                                                                    |
