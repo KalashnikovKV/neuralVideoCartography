@@ -317,9 +317,9 @@ before a deploy.
   are artifacts. `nvc-walk` and `nvc-capture` write the same kind of summary from the JSON
   reports of vitest and jest.
 - **Coverage thresholds.** `neuralVideoCartography`: 70 % (`fail_under` in `pyproject.toml`);
-  273 tests, 88.0 %. `nvc-walk`: 100 % statements, branches, functions and lines
-  (`vite.config.ts`); 185 tests and 2 browser end-to-end tests, 100 %. `nvc-capture`: 70 %
-  statements, branches, functions and lines (`jest.config.js`); 266 tests, 98.3 % of lines
+  275 tests, 88.0 %. `nvc-walk`: 100 % statements, branches, functions and lines
+  (`vite.config.ts`); 197 tests and 3 browser end-to-end tests, 100 %. `nvc-capture`: 70 %
+  statements, branches, functions and lines (`jest.config.js`); 268 tests, 98.3 % of lines
   (figures as in `docs/testing.md`).
 - **Deploy errors.** `deploy` stops before anything is shipped if a tree is not committed or CI
   is not green. `set -euo pipefail` stops the script on any failing command. A failed
