@@ -7,7 +7,7 @@ document describes the tests as they are on disk. Numbers were measured on 2026-
 
 | Repository | Tests | Coverage | Threshold that fails the build | Tool |
 | --- | --- | --- | --- | --- |
-| `neuralVideoCartography` | 275 | 88.0 % of `src/nvc` (CI run) | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
+| `neuralVideoCartography` | 275 | 88.1 % of `src/nvc` (CI run) | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
 | `nvc-walk` | 200 (197 Vitest + 3 browser end-to-end) | 100 % statements, branches, functions, lines | 100 % (`vite.config.ts`) | Vitest, React Testing Library, jsdom; Playwright |
 | `nvc-capture` | 268 | 98.3 % lines, 91.6 % branches | 70 % (`jest.config.js`) | jest-expo, React Native Testing Library, fast-check |
 | Total | 726 | | | |
@@ -318,7 +318,7 @@ badge at the top of each README.
 | # | Requirement | Status | Evidence/Notes |
 | --- | --- | --- | --- |
 | 1 | Structured, documented test setup; core business logic validated | ✅ | This document; `tests/`, `__tests__/` in each repository |
-| 2 | At least 70 % coverage, with numbers and a report | ✅ | 88.0 %, 100 %, 98.3 % lines; HTML reports and CI artifacts above |
+| 2 | At least 70 % coverage, with numbers and a report | ✅ | 88.1 %, 100 %, 98.3 % lines; HTML reports and CI artifacts above |
 | 3 | Unit tests in isolation, FIRST principles, common and edge cases | ✅ | 131 pipeline tests in `tests/unit/`; `__tests__/data/`, `__tests__/utils/` in the clients. Edge cases: `test_capture_errors.py`, `captureZone.property.test.ts`. Time and database are controlled, tests are independent and self-validating |
 | 4 | Integration tests: API, database, auth, configuration | ✅ | 123 tests in `test_service.py`, `test_database.py`, `test_operations.py`, `test_worker_builds.py`, `test_storage_uploads.py`, `test_cli_and_web.py`; the real PostgreSQL, not in-memory. Configuration: `test_demo_data_is_refused_on_a_real_address`, `test_the_build_gets_no_service_settings`, Alertmanager and Prometheus config checks in CI |
 | 5 | UI layer tests (component tests and/or end-to-end) | ✅ | 41 screen and 19 component tests in `nvc-walk` plus 2 Playwright end-to-end tests in a real browser; 21 screen and 30 component tests in `nvc-capture` |
@@ -342,7 +342,7 @@ badge at the top of each README.
 
 | Category | Issue | Status | Evidence/Notes |
 | --- | --- | --- | --- |
-| Coverage | Coverage below 70 % | Not present | 88.0 %, 100 %, 98.3 % lines (91.6 % branches); the build fails below the threshold |
+| Coverage | Coverage below 70 % | Not present | 88.1 %, 100 %, 98.3 % lines (91.6 % branches); the build fails below the threshold |
 | Test quality | Critical logic untested or edge cases missing | Not present, with one exception | Critical areas listed above. The native Swift ARKit module is only compiled in CI and tested by hand on a phone |
 | CI/CD | Tests not run in CI or failures ignored | Not present | All three pipelines run all tests on every push and pull request and fail on any failure |
 | Documentation | Missing strategy or unclear instructions | Not present | This document, with exact commands |

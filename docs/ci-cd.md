@@ -317,7 +317,7 @@ before a deploy.
   are artifacts. `nvc-walk` and `nvc-capture` write the same kind of summary from the JSON
   reports of vitest and jest.
 - **Coverage thresholds.** `neuralVideoCartography`: 70 % (`fail_under` in `pyproject.toml`);
-  275 tests, 88.0 %. `nvc-walk`: 100 % statements, branches, functions and lines
+  275 tests, 88.1 %. `nvc-walk`: 100 % statements, branches, functions and lines
   (`vite.config.ts`); 197 tests and 3 browser end-to-end tests, 100 %. `nvc-capture`: 70 %
   statements, branches, functions and lines (`jest.config.js`); 268 tests, 98.3 % of lines
   (figures as in `docs/testing.md`).
@@ -385,48 +385,66 @@ the older code runs on the newer schema because migrations only add. This holds 
 migration does not remove or rename something that older code reads; this is a rule of the
 project, not something the script checks.
 
+### Example Runs
+
+The repositories are private; a reviewer with read access opens these runs. Each run page shows
+the job graph, the log of every step, the job summary (tests, coverage, linter) and the
+artifacts. The checklist below refers to the runs by their labels.
+
+| Run | Repository, commit | Result | What it shows |
+| --- | --- | --- | --- |
+| [G1](https://github.com/KalashnikovKV/neuralVideoCartography/actions/runs/46655678752) | `neuralVideoCartography`, `12571aa` | ✅ | All 6 jobs. Summary: table of tests (275 passed), line coverage 88.1 %, the Ruff line, the image size. Artifacts `service-<sha>` (`junit.xml`, `coverage.xml`, HTML coverage, wheel) and `api-reference-<sha>` |
+| [G2](https://github.com/KalashnikovKV/nvc-walk/actions/runs/46655686593) | `nvc-walk`, `0f5df35` | ✅ | All 4 jobs. Summary of vitest (197 tests, 100 % coverage); 3 browser end-to-end tests. Artifacts `web-<sha>`, `web-coverage-<sha>`, `e2e-report-<sha>` |
+| [G3](https://github.com/KalashnikovKV/nvc-capture/actions/runs/45846814118) | `nvc-capture`, `21efe30` | ✅ | All 5 jobs, the iOS build on macOS. Summary of jest. Artifacts `coverage`, `ios-js-bundle`, `ios-simulator-app` |
+| [R1](https://github.com/KalashnikovKV/neuralVideoCartography/actions/runs/45365865694) | `neuralVideoCartography`, `30c8dac` | ❌ | Job Test fails at _Type check_: pyright cannot resolve the optional `torch` and `transformers` imports. Job Docker image is skipped |
+| [R2](https://github.com/KalashnikovKV/neuralVideoCartography/actions/runs/44758743385) | `neuralVideoCartography`, `9a1d723` | ❌ | Job Test fails at _Pytest with coverage_: `1 failed, 233 passed`. The summary and the test reports are still kept (`if: always()`); Docker image is skipped |
+| [R3](https://github.com/KalashnikovKV/neuralVideoCartography/actions/runs/44541163636) | `neuralVideoCartography`, `e948add` | ❌ | Job Test fails at _Audit dependencies_: `pip-audit` found 12 known vulnerabilities in `pip` 25.0.1 |
+| [R4](https://github.com/KalashnikovKV/nvc-walk/actions/runs/46642977372) | `nvc-walk`, `0e68569` (branch) | ❌ | Job Browser e2e fails: the phone stick test (`expect(locator).toHaveCSS`). The `e2e-report-<sha>` artifact is still kept |
+
+Each red run was fixed by the next commit; the fix is in the history of the repository.
+
 ## Requirements Checklist
 
 Legend: ✅ fully implemented, ⚠️ partially, ❌ not implemented.
 
 ### Minimum (5 points)
 
-| # | Requirement | Status | Evidence/Notes |
-| --- | --- | --- | --- |
-| 1 | Doc: pipeline diagram (build, tests, artifacts, deploy) | ✅ | Pipeline Diagram above (Mermaid) |
-| 2 | Doc: description of the tool | ✅ | Section Tool: GitHub Actions |
-| 3 | Doc: what is automated and why, each stage | ✅ | Section What Each Stage Automates and Why, one table per repository and for `server.sh` |
-| 4 | Doc: list of artifacts | ✅ | Section Artifacts |
-| 5 | Doc: description of environments (Dev, Test, Production) | ✅ | Section Environments |
-| 6 | CI has at least 3 stages | ✅ | Backend: Lint, Test, API document, Monitoring config, Docker image. Web: Check, Build, Docker image, Browser e2e. Phone: Lint, Test, Bundle, iOS, Publish |
-| 7 | Code checks: lint | ✅ | `ruff check` (`neuralVideoCartography/.github/workflows/ci.yml`, job `lint`); `npm run lint` in `nvc-walk` job `check` and `nvc-capture` job `lint` |
-| 8 | Code checks: format check | ✅ | `ruff format --check` (backend), `prettier --check` (`nvc-walk` and `nvc-capture`) |
-| 9 | Build | ✅ | `pip wheel` and `docker build` (backend), `npm run build` and `docker build` (web), `expo export` and `xcodebuild` (phone) |
-| 10 | Testing: unit tests | ✅ | `pytest` (backend), `vitest` (web), `jest` (phone) |
-| 11 | Testing: e2e or integration, if available | ✅ | Backend tests run against real PostgreSQL, Redis and RabbitMQ service containers; `nvc-walk` job `Browser e2e` runs two Playwright tests on the built site |
-| 12 | CD, at least one type: server, Docker, cloud | ✅ | `deploy/azure/server.sh deploy`: SSH to an Azure VM and Docker Compose |
-| 13 | CD may be manual | ✅ | Manual by design, with an automatic CI gate (Continuous Delivery section) |
-| 14 | Starts automatically on push | ✅ | `on: push` in all three workflows (backend: `main` only) |
-| 15 | Starts automatically on pull request | ✅ | `on: pull_request` in all three |
-| 16 | Starts manually if needed | ✅ | `workflow_dispatch` in all three |
-| 17 | Caching of dependencies | ✅ | `actions/cache@v4` for pip, `setup-node` `cache: npm`, BuildKit cache mount in `Dockerfile`. Gaps are listed under Caching |
-| 18 | Produces artifacts | ✅ | Section Artifacts: wheel and reports, API reference, built site, coverage, JS bundle, simulator app |
-| 19 | At least one form of deployment | ✅ | Docker Compose on a self-hosted (own) Azure VM |
-| 20 | Pipeline fails on build or test errors | ✅ | Default behaviour of every step; plus coverage and audit gates |
-| 21 | Stage logs clear and readable | ✅ | Named jobs and steps; comments in the YAML; `server.sh` prints one line per stage |
-| 22 | CI reports show number of tests | ✅ | All three repositories write a table of tests (total, passed, failed) and the coverage to the job summary of the run |
-| 23 | CI reports show linter results | ✅ | Backend: ruff annotations on pull request lines and a summary line. Web and phone: ESLint findings in the step log; a finding fails the step (`--max-warnings 0` in the phone app) |
-| 24 | Cancel deployment on a failed build | ✅ | `ci_passed` in `server.sh` stops `deploy` if CI of either commit is not `completed success` |
-| 25 | Check that the container or server started | ✅ | `rebuild` waits for `https://<host>/api/health`; compose healthchecks and `depends_on: condition: service_healthy`; the image jobs run a smoke command |
-| 26 | Secrets in GitHub Secrets or similar | ✅ | No secret is needed in CI, so GitHub Secrets is not used. Server secrets are in Azure Key Vault; the VM reads them with its managed identity at deploy (`deploy/azure/server.sh`, `azure_rest.py`) |
-| 27 | No secrets in code or YAML | ✅ | `compose.yaml` takes every secret from `.env`; the only values in YAML are throwaway test credentials of CI containers |
-| 28 | At least one static security analysis | ✅ | `pip-audit` (backend `test`), `npm audit --omit=dev` (web `check`) |
-| 29 | Not allowed: manual upload of artifacts | ✅ | Artifacts are uploaded by `actions/upload-artifact`; the code reaches the server through the script |
-| 30 | Not allowed: secrets in the repository | ✅ | `.env` is not committed; secrets are created on the server |
-| 31 | Not allowed: config as one command in one job | ✅ | 5, 4 and 5 jobs with several named steps each |
-| 32 | Not allowed: no tests | ✅ | Tests run in all three pipelines |
-| 33 | Not allowed: no pipeline documentation | ✅ | This document, comments in the YAML and `deploy/monitoring/README.md` |
-| 34 | Not allowed: fully manual deployment without automation | ✅ | The deploy is one script with checks, shipping, migrations and a health check |
+| # | Requirement | Status | Evidence/Notes | How to check |
+| --- | --- | --- | --- | --- |
+| 1 | Doc: pipeline diagram (build, tests, artifacts, deploy) | ✅ | Pipeline Diagram above (Mermaid) | _Pipeline Diagram_ renders on GitHub |
+| 2 | Doc: description of the tool | ✅ | Section Tool: GitHub Actions | _Tool_ |
+| 3 | Doc: what is automated and why, each stage | ✅ | Section What Each Stage Automates and Why, one table per repository and for `server.sh` | _What Each Stage Automates and Why_: each row names the job and the step as they appear in G1–G3 |
+| 4 | Doc: list of artifacts | ✅ | Section Artifacts | The artifacts block at the bottom of G1, G2 and G3 |
+| 5 | Doc: description of environments (Dev, Test, Production) | ✅ | Section Environments | _Environments_; `compose.yaml` (Dev and its `test` profile), `deploy/azure/` (Production) |
+| 6 | CI has at least 3 stages | ✅ | Backend: Lint, Test, API document, Monitoring config, Azure template, Docker image. Web: Check, Build, Docker image, Browser e2e. Phone: Lint, Test, Bundle, iOS, Publish | Job graph of G1 (6 jobs), G2 (4) and G3 (5) |
+| 7 | Code checks: lint | ✅ | `ruff check` (`neuralVideoCartography/.github/workflows/ci.yml`, job `lint`); `npm run lint` in `nvc-walk` job `check` and `nvc-capture` job `lint` | Steps _Ruff check_ (G1, job Lint), _Lint_ (G2, job Check; G3, job Lint) |
+| 8 | Code checks: format check | ✅ | `ruff format --check` (backend), `prettier --check` (`nvc-walk` and `nvc-capture`) | Steps _Ruff format_ (G1), _Format_ (G2), _Formatting_ (G3) |
+| 9 | Build | ✅ | `pip wheel` and `docker build` (backend), `npm run build` and `docker build` (web), `expo export` and `xcodebuild` (phone) | Step _Build the package_ and job Docker image (G1); jobs Build and Docker image (G2); jobs Bundle and iOS (G3) |
+| 10 | Testing: unit tests | ✅ | `pytest` (backend), `vitest` (web), `jest` (phone) | Steps _Pytest with coverage_ (G1), _Test (fails below 100 % coverage)_ (G2), _Test_ (G3) |
+| 11 | Testing: e2e or integration, if available | ✅ | Backend tests run against real PostgreSQL, Redis and RabbitMQ service containers; `nvc-walk` job `Browser e2e` runs three Playwright tests on the built site | `services:` (`postgres`, `redis`, `rabbitmq`) of job `test` in `ci.yml`; job Browser e2e in G2; R4 |
+| 12 | CD, at least one type: server, Docker, cloud | ✅ | `deploy/azure/server.sh deploy`: SSH to an Azure VM and Docker Compose | `deploy/azure/server.sh` (`deploy`); the live site https://nvc-maps.polandcentral.cloudapp.azure.com/api/health |
+| 13 | CD may be manual | ✅ | Manual by design, with an automatic CI gate (Continuous Delivery section) | _Continuous Delivery_ |
+| 14 | Starts automatically on push | ✅ | `on: push` in all three workflows (backend: `main` only) | The `on:` block of each `ci.yml`; every commit on GitHub carries the CI mark |
+| 15 | Starts automatically on pull request | ✅ | `on: pull_request` in all three | `on: pull_request` in each `ci.yml` |
+| 16 | Starts manually if needed | ✅ | `workflow_dispatch` in all three | Button _Run workflow_ on the Actions page of each repository |
+| 17 | Caching of dependencies | ✅ | `actions/cache@v4` for pip, `setup-node` `cache: npm`, BuildKit cache mount in `Dockerfile`. Gaps are listed under Caching | Log of step _Cache downloaded packages_ in G1: `Cache restored successfully`; `cache: npm` in the `setup-node` steps |
+| 18 | Produces artifacts | ✅ | Section Artifacts: wheel and reports, API reference, built site, coverage, JS bundle, simulator app | Artifacts of G1–G3 (see _Example Runs_) |
+| 19 | At least one form of deployment | ✅ | Docker Compose on a self-hosted (own) Azure VM | `server.sh deploy`; the live site (row 12) |
+| 20 | Pipeline fails on build or test errors | ✅ | Default behaviour of every step; plus coverage and audit gates | R1–R4 are red; in R1 and R2 the job Docker image was skipped |
+| 21 | Stage logs clear and readable | ✅ | Named jobs and steps; comments in the YAML; `server.sh` prints one line per stage | Any job of G1–G3: named steps; R1–R4 show the failing line in the step log |
+| 22 | CI reports show number of tests | ✅ | All three repositories write a table of tests (total, passed, failed) and the coverage to the job summary of the run | Summary of G1 (275 passed), G2 and G3; summary of R2 shows the failed test |
+| 23 | CI reports show linter results | ✅ | Backend: ruff annotations on pull request lines and a summary line. Web and phone: ESLint findings in the step log; a finding fails the step (`--max-warnings 0` in the phone app) | Summary line _Ruff — lint and format of src and tests — passed_ in G1; step _Lint_ in G2 and G3 |
+| 24 | Cancel deployment on a failed build | ✅ | `ci_passed` in `server.sh` stops `deploy` if CI of either commit is not `completed success` | `ci_passed()` in `deploy/azure/server.sh`: `deploy` stops when the CI of either commit is not `completed success` |
+| 25 | Check that the container or server started | ✅ | `rebuild` waits for `https://<host>/api/health`; compose healthchecks and `depends_on: condition: service_healthy`; the image jobs run a smoke command | `rebuild` in `server.sh` waits for `/api/health`; steps _Check the geometry and service imports_ (G1), _Check the nginx config_ (G2) |
+| 26 | Secrets in GitHub Secrets or similar | ✅ | No secret is needed in CI, so GitHub Secrets is not used. Server secrets are in Azure Key Vault; the VM reads them with its managed identity at deploy (`deploy/azure/server.sh`, `azure_rest.py`) | `grep -n 'secrets\.' .github/workflows/ci.yml` prints nothing in all three repositories; `docs/cloud.md`, _Configuration and Secrets_ |
+| 27 | No secrets in code or YAML | ✅ | `compose.yaml` takes every secret from `.env`; the only values in YAML are throwaway test credentials of CI containers | `git ls-files .env` prints nothing; `.env.example` has names only |
+| 28 | At least one static security analysis | ✅ | `pip-audit` (backend `test`), `npm audit --omit=dev` (web `check`) | Step _Audit dependencies_ in G1 and G2; R3 is red because of it |
+| 29 | Not allowed: manual upload of artifacts | ✅ | Artifacts are uploaded by `actions/upload-artifact`; the code reaches the server through the script | Steps _Keep …_ and _Upload …_ use `actions/upload-artifact` |
+| 30 | Not allowed: secrets in the repository | ✅ | `.env` is not committed; secrets are created on the server | As row 27 |
+| 31 | Not allowed: config as one command in one job | ✅ | 6, 4 and 5 jobs with several named steps each | Job graphs of G1–G3 |
+| 32 | Not allowed: no tests | ✅ | Tests run in all three pipelines | As row 10 |
+| 33 | Not allowed: no pipeline documentation | ✅ | This document, comments in the YAML and `deploy/monitoring/README.md` | This document; comments in each `ci.yml` |
+| 34 | Not allowed: fully manual deployment without automation | ✅ | The deploy is one script with checks, shipping, migrations and a health check | `server.sh deploy` is one command; _Continuous Delivery_ |
 
 ### Maximum (10 points): at least two directions
 
@@ -453,7 +471,7 @@ Directions 2 and 4 are covered, directions 1 and 3 partly.
 | 3.5 | Slack, Teams or Discord notifications about pipeline status | ❌ | None. GitHub e-mails the owner about failed runs; Alertmanager handles service alerts, not pipeline status |
 | **Direction 4: Quality gates** | | | |
 | 4.1 | SonarQube or SonarCloud analysis | ❌ | Not done, by choice |
-| 4.2 | Test coverage > 70 % | ✅ | Enforced in CI: backend `fail_under = 70` (`pyproject.toml`; measured 88.0 %), web 100 % (`vite.config.ts`; measured 100 %), phone 70 % (`jest.config.js`; measured 98.3 % of lines). Note: 70 % is "at least 70", not strictly above, for backend and phone |
+| 4.2 | Test coverage > 70 % | ✅ | Enforced in CI: backend `fail_under = 70` (`pyproject.toml`; measured 88.1 %), web 100 % (`vite.config.ts`; measured 100 %), phone 70 % (`jest.config.js`; measured 98.3 % of lines). Note: 70 % is "at least 70", not strictly above, for backend and phone |
 | 4.3 | Code smells, bugs, vulnerabilities | ⚠️ | ruff and ESLint for code problems, `pip-audit` and `npm audit` for vulnerabilities; no Sonar-style report. The phone app has no audit step |
 | 4.4 | PR rule: successful pipeline required | ❌ | No branch protection. `gh api repos/KalashnikovKV/<repo>/branches/main/protection` answers HTTP 403 "Upgrade to GitHub Pro or make this repository public" for all three repositories, so the feature is not available on this plan. The deploy script is the gate instead: it requires green CI |
 | 4.5 | PR rule: code review required | ❌ | Same reason. The project has one developer |
