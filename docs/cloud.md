@@ -282,15 +282,18 @@ Legend: ✅ fully implemented, ⚠️ partially, ❌ not implemented.
 
 ### Minimum (5 points)
 
-| # | Requirement | Status | Evidence/Notes |
-| --- | --- | --- | --- |
-| 1 | Deploy at least one component to a cloud platform; reachable through a public URL | ✅ | Full stack on VM `nvc-maps`; `https://nvc-maps.polandcentral.cloudapp.azure.com`. The site works whenever the VM is on (see Known Limitations) |
-| 2 | Documentation of deployment steps, configuration and reproduction | ✅ | This document: "Deployment From an Empty Subscription", "Configuration and Secrets", header of `deploy/azure/server.sh` |
-| 3 | At least one managed cloud service | ✅ | Azure Key Vault, Azure Blob Storage, Entra ID managed identity |
-| 4 | Sensitive values stored with cloud-native mechanisms, not in the repository | ✅ | 7 secrets in Key Vault `kv-nvcmaps-4ou66brv`; `.env` in `.gitignore`; `azure_rest.py env` |
-| 5 | Git repository with visible history; documentation of the cloud architecture and all resources | ✅ | Git history of the repository; "Architecture Diagram" and "Resource Inventory" above |
-| 6 | Application consistently reachable during evaluation; firewall, security groups, ports | ⚠️ | NSG `nvc-mapsNSG`: 80 and 443 open, 22 from the owner only; static IP and DNS name. Reachable whenever the VM is on; the owner switches it on for the review window and it is off between reviews to save the credit |
-| 7 | No unnecessary paid resources running during or after evaluation | ✅ | `server.sh stop` deallocates the VM; only the disk and static IP (about $8 a month), Key Vault and backups (cents) remain; no other billed resources |
+In _How to check_, `$SITE` is https://nvc-maps.polandcentral.cloudapp.azure.com and the
+commands run in the repository root.
+
+| # | Requirement | Status | Evidence/Notes | How to check |
+| --- | --- | --- | --- | --- |
+| 1 | Deploy at least one component to a cloud platform; reachable through a public URL | ✅ | Full stack on VM `nvc-maps`; `https://nvc-maps.polandcentral.cloudapp.azure.com`. The site works whenever the VM is on (see Known Limitations) | Open `$SITE`; `curl $SITE/api/health` returns `{"status":"ok"}`; `curl -I http://nvc-maps.polandcentral.cloudapp.azure.com` answers 308 to `https://` |
+| 2 | Documentation of deployment steps, configuration and reproduction | ✅ | This document: "Deployment From an Empty Subscription", "Configuration and Secrets", header of `deploy/azure/server.sh` | Follow _Deployment From an Empty Subscription_; the commands are also listed at the top of `deploy/azure/server.sh` |
+| 3 | At least one managed cloud service | ✅ | Azure Key Vault, Azure Blob Storage, Entra ID managed identity | Resources `vault` and `storage` in `main.bicep`. From any computer: `curl "https://kv-nvcmaps-4ou66brv.vault.azure.net/secrets?api-version=7.4"` answers 401 (the vault exists and refuses anonymous calls); `curl "https://stnvcmaps4ou66brv7u.blob.core.windows.net/db-backups?restype=container&comp=list"` answers 409 `PublicAccessNotPermitted` |
+| 4 | Sensitive values stored with cloud-native mechanisms, not in the repository | ✅ | 7 secrets in Key Vault `kv-nvcmaps-4ou66brv`; `.env` in `.gitignore`; `azure_rest.py env` | `git ls-files .env` prints nothing; `.env.example` has names only; `deploy/azure/azure_rest.py` (`env`) reads the vault with the VM identity |
+| 5 | Git repository with visible history; documentation of the cloud architecture and all resources | ✅ | Git history of the repository; "Architecture Diagram" and "Resource Inventory" above | Commit history on GitHub; the two sections above |
+| 6 | Application consistently reachable during evaluation; firewall, security groups, ports | ✅ | NSG `nvc-mapsNSG`: 80 and 443 open, 22 from the owner only; static IP and DNS name. Reachable whenever the VM is on; for this review it stays on without a break until 23 December 2026; between reviews it is off to save the credit | `nc -vz nvc-maps.polandcentral.cloudapp.azure.com 443` connects; 3000, 5432, 9090 and 15672 do not; 22 answers only from the owner's address. Rules `ssh-from-owner` and `web` in `main.bicep` |
+| 7 | No unnecessary paid resources running during or after evaluation | ✅ | `server.sh stop` deallocates the VM; only the disk and static IP (about $8 a month), Key Vault and backups (cents) remain; no other billed resources | _Resource Inventory_ lists every resource of `main.bicep`; _Cost Control_; after the review `server.sh stop` deallocates the VM |
 
 ### Maximum (10 points)
 
