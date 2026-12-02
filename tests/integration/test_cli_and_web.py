@@ -91,7 +91,8 @@ def test_login_links_sign_in_a_new_or_an_existing_device_once(
     key = printed[0].removeprefix("device key: ")
     assert len(key) >= 43 and printed[1].startswith("http://test/auth/")
     first = printed[1].removeprefix("http://test/auth/")
-    again = cli("login-link", "--key", key).strip().removeprefix("http://test/auth/")
+    # A key may start with "-" (1 in 64): only --key=KEY keeps argparse from reading it as a flag.
+    again = cli("login-link", f"--key={key}").strip().removeprefix("http://test/auth/")
 
     for token in (first, again):
         assert client.post("/api/auth/redeem", json={"token": token}).status_code == 204
@@ -100,6 +101,9 @@ def test_login_links_sign_in_a_new_or_an_existing_device_once(
 
     with pytest.raises(SystemExit):
         main(["login-link", "--key", "not-a-key"])
+    assert "unknown device key" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        main(["login-link", "--key=-not-a-key"])
     assert "unknown device key" in capsys.readouterr().err
 
 

@@ -40,7 +40,9 @@ def main(argv: list[str] | None = None) -> int:
     login = commands.add_parser(
         "login-link", help="One-time browser link for a device (a new device without --key)"
     )
-    login.add_argument("--key", help="Existing device key")
+    login.add_argument(
+        "--key", help="Existing device key, written as --key=KEY: a key may start with '-'"
+    )
     commands.add_parser("test-link", help="Issue the test link; the previous one stops working")
     reference = commands.add_parser(
         "add-reference", help="Add a sample capture for reviewers (S1, N1, …) and build it"
