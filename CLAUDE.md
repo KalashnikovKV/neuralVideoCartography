@@ -37,6 +37,8 @@ nvc-service schema-sql > db/schema.sql        # after changing a migration
 - Budgets: `map.glb` ≤ 50k triangles / 25 MB; collision ≤ 25% of visual faces, ≥ 100 faces, ≤ 8 MB.
 - Heavy deps (open3d, torch) are optional — guard imports via `nvc.platform`.
 - Dependencies: run `pip-audit` before raising or adding pins; floors in `pyproject.toml` close published advisories.
+  `constraints.txt` fixes the exact versions the image installs (CI and the Dockerfile use `-c constraints.txt`):
+  to move a package, change its line there, run the tests and `pip-audit`.
 - Service DB is PostgreSQL only. Schema changes go through a new migration, then regenerate `db/schema.sql`
   and the dictionary in `docs/database.md` (`nvc-service data-dictionary`), add grants and the
   `PRIVILEGES` entry in `tests/integration/test_database.py`. Rejection texts live in `db/seed/reference.sql`.

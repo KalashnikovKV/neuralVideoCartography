@@ -81,9 +81,11 @@ jobs:
       - name: Install package
         # No PyTorch: the tests do not use the monocular depth model.
         # The pip of the base image has advisories of its own: pip-audit would fail on it.
+        # constraints.txt holds the versions the image installs, so the tests and pip-audit
+        # check what the server runs.
         run: |
           python -m pip install --upgrade "pip>=26.2"
-          pip install -e ".[dev,service,worker]"
+          pip install -c constraints.txt -e ".[dev,service,worker]"
       - name: Type check
         # The installed package and its dependencies are what pyright resolves the imports to.
         run: |

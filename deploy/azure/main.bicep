@@ -236,9 +236,15 @@ resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   }
 }
 
+// Deleted or overwritten backups stay recoverable for 14 days: the VM's identity may write and
+// delete in the container, so code that took over the VM still could not erase them for good.
 resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01' = {
   parent: storage
   name: 'default'
+  properties: {
+    deleteRetentionPolicy: { enabled: true, days: 14, allowPermanentDelete: false }
+    containerDeleteRetentionPolicy: { enabled: true, days: 14 }
+  }
 }
 
 resource backups 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {

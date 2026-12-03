@@ -181,7 +181,7 @@ repositories within the plan limits, and the actions used (`checkout`, `setup-no
 | | Summary | Writes a line to `$GITHUB_STEP_SUMMARY` | Readable result on the run page |
 | `test` (Test), needs `lint`, same container, service containers `postgres:17`, `redis:8.8-alpine`, `rabbitmq:4.4-alpine` | Cache downloaded packages | `actions/cache@v4` on `/github/home/.cache/pip`, key from `hashFiles('pyproject.toml')` | Open3D and OpenCV are not downloaded again |
 | | Install system libraries for OpenCV and Open3D | `apt-get install libgl1 libgomp1 libglib2.0-0` | Native libraries of the geometry packages |
-| | Install package | Upgrades pip to `>=26.2`, then `pip install -e ".[dev,service,worker]"` (no PyTorch: tests do not use the depth model) | Same extras as the code uses; current pip because the base image's pip has advisories |
+| | Install package | Upgrades pip to `>=26.2`, then `pip install -c constraints.txt -e ".[dev,service,worker]"` (no PyTorch: tests do not use the depth model) | Same extras and the same exact versions as the image (`constraints.txt`), so tests and the audit see what the server runs; current pip because the base image's pip has advisories |
 | | Audit dependencies | `pip-audit --skip-editable --progress-spinner off` | Known vulnerabilities in installed packages fail the build |
 | | Pytest with coverage | `pytest -q --cov --cov-report=term --cov-report=xml:reports/coverage.xml --junitxml=reports/junit.xml` | Unit and integration tests against real PostgreSQL, Redis and RabbitMQ. `fail_under = 70` in `pyproject.toml` fails the step below 70 % coverage. The tests also check that `docs/api/reference` is what the code generates |
 | | Summary (`if: always()`) | A Python snippet reads `reports/junit.xml` and `reports/coverage.xml` and writes a table of tests (total, passed, failed, errors, skipped) and the line coverage | Numbers visible on the run page without opening logs |
@@ -346,8 +346,9 @@ before a deploy.
 - **Where secrets live.** The rubric names GitHub Secrets or a similar store. This project has
   no secret in CI, so GitHub Secrets is not used. The secure store is Azure Key Vault; the
   developer's local `.env` (not in git) holds only the local stack's passwords.
-- **Static security analysis.** `pip-audit --skip-editable` in the backend `test` job,
-  `npm audit --omit=dev` in `nvc-walk` `check`. The phone app has no audit step.
+- **Static security analysis.** `pip-audit --skip-editable` in the backend `test` job, on the
+  exact versions of `constraints.txt` that the image installs too; `npm audit --omit=dev` in
+  `nvc-walk` `check`. The phone app has no audit step.
 - **Deploy access.** SSH key on the developer's computer only; the VM's firewall rule for SSH is
   restricted to the current address of the owner; only ports 80 and 443 are public.
 - **Pinned tool versions.** ruff 0.16.1, Redocly 2.73.0, Prometheus 3.16.0, Alertmanager 0.35.0

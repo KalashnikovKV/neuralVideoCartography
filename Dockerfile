@@ -7,14 +7,15 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libgomp1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE constraints.txt ./
 # Dependencies in their own layer, from pyproject.toml alone: a code change does not
 # download Open3D and OpenCV again; the pip cache mount keeps wheels between builds.
 # The base image's pip has published advisories: the image ships a current one.
+# constraints.txt fixes every version, the same ones CI tests and audits.
 RUN --mount=type=cache,target=/root/.cache/pip \
     python -m pip install --upgrade "pip>=26.2" \
     && mkdir -p src/nvc && touch src/nvc/__init__.py \
-    && pip install ".[service,worker]" \
+    && pip install -c constraints.txt ".[service,worker]" \
     && pip uninstall -y neural-video-cartography \
     && rm -rf src build
 COPY src ./src

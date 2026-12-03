@@ -1,0 +1,18 @@
+# NVC Maps server: the containers may not reach the Azure instance metadata service. Through it
+# code running in a container could take a token of the VM's managed identity and read the Key
+# Vault secrets and the database backups. The host itself still reaches it (server.sh reads the
+# secrets from the host). DOCKER-USER is the chain Docker leaves to the administrator.
+[Unit]
+Description=Block the Azure instance metadata service for Docker containers
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null || iptables -I DOCKER-USER -d 169.254.169.254 -j DROP'
+ExecStop=/bin/sh -c 'iptables -D DOCKER-USER -d 169.254.169.254 -j DROP 2>/dev/null || true'
+
+[Install]
+WantedBy=docker.service

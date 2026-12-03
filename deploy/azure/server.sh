@@ -139,13 +139,36 @@ rebuild() {
   return 1
 }
 
-# The server's own settings that compose cannot set: the journal with the container logs keeps
-# 30 days. Installed only when the file in the repository differs from the one on the server.
+# The server's own settings that compose cannot set, each installed only when the file in the
+# repository differs from the one on the server:
+# - the journal with the container logs keeps 30 days;
+# - SSH is key-only, without root login or X11 (sshd -t checks it first; a bad file is removed);
+# - the containers cannot reach the instance metadata service, and so not the VM's identity.
 host_setup() {
-  local source=$REMOTE/neuralVideoCartography/deploy/azure/journald-retention.conf
-  local target=/etc/systemd/journald.conf.d/90-nvc-retention.conf
-  on_server "cmp -s $source $target || { sudo install -D -m 644 $source $target \
-    && sudo systemctl restart systemd-journald && echo 'journal: logs are kept 30 days, at most 1 GB'; }"
+  local files=$REMOTE/neuralVideoCartography/deploy/azure
+  local journal=/etc/systemd/journald.conf.d/90-nvc-retention.conf
+  local sshd=/etc/ssh/sshd_config.d/10-nvc-hardening.conf
+  local metadata=/etc/systemd/system/nvc-block-metadata.service
+  on_server "set -e
+    cmp -s $files/journald-retention.conf $journal || {
+      sudo install -D -m 644 $files/journald-retention.conf $journal
+      sudo systemctl restart systemd-journald
+      echo 'journal: logs are kept 30 days, at most 1 GB'; }
+    cmp -s $files/sshd-hardening.conf $sshd || {
+      sudo install -D -m 644 $files/sshd-hardening.conf $sshd
+      if sudo sshd -t; then
+        sudo systemctl reload ssh || true
+        echo 'ssh: keys only, no root login, no X11'
+      else
+        sudo rm -f $sshd
+        echo 'ssh: the new settings did not pass sshd -t and were not applied' >&2
+      fi; }
+    cmp -s $files/block-metadata.service $metadata || {
+      sudo install -D -m 644 $files/block-metadata.service $metadata
+      sudo systemctl daemon-reload
+      sudo systemctl enable nvc-block-metadata.service 2>/dev/null
+      sudo systemctl restart nvc-block-metadata.service
+      echo 'containers: the instance metadata service is blocked'; }"
 }
 
 # The commits that run on the server now.
@@ -181,6 +204,17 @@ provision() {
   az_ deployment group create -g "$RESOURCE_GROUP" -n "$DEPLOYMENT" \
     -f "$REPO/deploy/azure/main.bicep" -p "${parameters[@]}" \
     --query properties.outputs -o jsonc
+  harden_disk
+}
+
+# The OS disk is made by the VM, not by the template, so its export settings are set here: no
+# download link (SAS) can be issued for it, from any network.
+harden_disk() {
+  local disk
+  disk=$(az_ vm show -g "$RESOURCE_GROUP" -n "$VM" --query storageProfile.osDisk.name -o tsv)
+  az_ disk update -g "$RESOURCE_GROUP" -n "$disk" --network-access-policy DenyAll \
+    --public-network-access Disabled -o none
+  echo "disk $disk: export denied"
 }
 
 # Names of the vault and the storage account, as the deployment made them.

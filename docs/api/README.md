@@ -172,7 +172,7 @@ redocly.yaml                lint rules (Redocly recommended set)
 | Schemas | PascalCase | `Job`, `PairingStatus`, `BundleRejected` |
 | Examples | named by the situation | `missing_parts`, `not_a_zip`, `rate_limit`, `busy` |
 
-**Versioning approach:** `info.version` of the document (now `1.3.0`) follows Semantic
+**Versioning approach:** `info.version` of the document (now `1.4.0`) follows Semantic
 Versioning and is not part of the URL. See [concepts/versioning.md](concepts/versioning.md).
 
 **Formatting rules**

@@ -92,7 +92,10 @@ deploy/azure/
 ├── azure_rest.py       # runs on the VM: secrets from Key Vault to .env, backups to and from Blob
 ├── cloud-init.yaml     # first boot of the VM: Docker, Compose, swap, security updates
 ├── compose.azure.yaml  # on top of compose.yaml: Caddy on 80/443, restart policies, fixed subnet
-└── Caddyfile           # HTTPS with a Let's Encrypt certificate, proxy to the web client
+├── Caddyfile           # HTTPS with a Let's Encrypt certificate, proxy to the web client
+├── journald-retention.conf  # the journal keeps container logs 30 days (installed by deploy)
+├── sshd-hardening.conf      # SSH keys only, no root login, no X11 (installed by deploy)
+└── block-metadata.service   # containers cannot reach the instance metadata service (deploy)
 compose.yaml            # the whole stack (shared with the local setup)
 deploy/monitoring/      # Prometheus, Alertmanager, Grafana
 .github/workflows/ci.yml  # job "Azure template" lints and builds main.bicep
@@ -141,7 +144,7 @@ identity, and `az deployment group create` succeeded.
 | `nvc-mapsNSG` | Network security group | Rule `ssh-from-owner` (TCP 22 from the owner's current address /32, priority 100), rule `web` (TCP 80 and 443 from Internet, priority 110); all else denied by default | The firewall |
 | `nvc-mapsPublicIP` | Public IP address | Standard, static, DNS label `nvc-maps` | A fixed name, `https://nvc-maps.polandcentral.cloudapp.azure.com`, that survives stop and start |
 | `kv-nvcmaps-4ou66brv` | Key Vault | Azure RBAC, soft delete 7 days with purge protection, standard SKU | Holds the 7 compose secrets |
-| `stnvcmaps4ou66brv7u` | Storage account | StorageV2, `Standard_LRS`, Hot, TLS 1.2 minimum, no public blob access, account keys disabled (Entra ID only) | Database backups |
+| `stnvcmaps4ou66brv7u` | Storage account | StorageV2, `Standard_LRS`, Hot, TLS 1.2 minimum, no public blob access, account keys disabled (Entra ID only); soft delete of blobs and containers for 14 days, no permanent delete | Database backups |
 | `db-backups` | Blob container | Private; lifecycle rule `delete-old-backups` deletes blobs older than 30 days | Backups with automatic clean-up |
 | Role assignments | Azure RBAC | VM identity: Key Vault Secrets User on the vault; VM identity: Storage Blob Data Contributor on the `db-backups` container only; owner: Key Vault Secrets Officer on the vault | Least privilege; each role on one resource |
 
@@ -196,6 +199,7 @@ refuses to start without `NVC_DOMAIN`.
 | 22 | The owner's current address /32 | SSH | `ssh-from-owner`; `server.sh` renews it on every `start`, `ssh` and `tunnel` because a home address changes |
 | 3000, 9090, 9093, 15672 | Nobody from outside | Grafana, Prometheus, Alertmanager, RabbitMQ console, bound to the server's `127.0.0.1` | Reached with `server.sh tunnel` over SSH |
 | Everything else | - | - | Denied by default |
+| 169.254.169.254 (instance metadata) | The containers | Nothing: dropped | `nvc-block-metadata.service` puts a DROP rule into Docker's `DOCKER-USER` chain; the host itself still reaches the service (`azure_rest.py` runs on the host) |
 
 `compose.azure.yaml` removes the published port of the web client: Caddy is the only service
 open to the internet. The containers share one fixed subnet `172.31.250.0/24`, so nginx trusts
@@ -261,7 +265,10 @@ Result of the restore check on 2026-11-20: the deploy of `18ebe0b` uploaded `db-
 | Least-privilege roles on single resources | `main.bicep` |
 | Storage: no public access, no account keys, TLS 1.2, HTTPS only | `main.bicep` |
 | Key Vault: Azure RBAC, soft delete 7 days, purge protection | `main.bicep` |
-| SSH: key only, from one address | `main.bicep`, `server.sh` |
+| Backups: soft delete 14 days, so the VM identity, which may delete in the container, cannot erase them for good | `main.bicep` (`blobService`) |
+| OS disk: no export link (SAS) can be issued, from any network | `server.sh` (`harden_disk`, run by `provision`) |
+| SSH: key only, from one address; no root login, no X11 forwarding | `main.bicep`, `server.sh`, `sshd-hardening.conf` |
+| Code in a container cannot use the VM's managed identity: the instance metadata service is blocked for containers | `block-metadata.service`, installed by `server.sh` (`host_setup`) |
 | Only 80 and 443 are public; admin consoles on localhost | NSG, `compose.yaml`, `compose.azure.yaml` |
 | HTTPS with an automatic certificate | `Caddyfile` |
 | Security updates of the OS | `unattended-upgrades` in `cloud-init.yaml` |
