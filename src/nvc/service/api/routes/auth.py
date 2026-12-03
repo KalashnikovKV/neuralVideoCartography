@@ -11,7 +11,6 @@ from nvc.service import schemas
 from nvc.service.api.context import (
     BROWSER_SESSION,
     OPEN,
-    SESSION_COOKIE,
     TOO_MANY,
     UNAUTHORIZED,
     AppContext,
@@ -104,7 +103,7 @@ def open_test_link(
     """
     ctx.throttle("redeem", client_ip(request))
     visit = ctx.access.visit_reviewer_link(
-        token, request.cookies.get(SESSION_COOKIE), pairing.describe_browser(user_agent or "")
+        token, ctx.session_of(request.cookies), pairing.describe_browser(user_agent or "")
     )
     if visit.signed_in:
         return RedirectResponse("/maps", status_code=303)
@@ -129,9 +128,9 @@ def sign_out(
     _session: object = Security(BROWSER_SESSION),
 ) -> Response:
     """End this browser's session; signing out twice is not an error."""
-    session = request.cookies.get(SESSION_COOKIE)
+    session = ctx.session_of(request.cookies)
     if session:
         ctx.access.sign_out(session)
     response = Response(status_code=204)
-    response.delete_cookie(SESSION_COOKIE, httponly=True, samesite="lax")
+    ctx.clear_session(response)
     return response

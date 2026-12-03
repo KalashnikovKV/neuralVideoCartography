@@ -9,11 +9,12 @@ import threading
 import time
 import uuid
 from collections import deque
-from http.cookies import CookieError, SimpleCookie
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 from urllib.parse import urlsplit
 
 import redis
+from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from nvc.service.cache import warn_down
@@ -23,6 +24,17 @@ UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # Every write but the capture upload is a small JSON object; 64 KB is far above any of them.
 MAX_JSON_BODY_BYTES = 64 * 1024
 BODY_TOO_LARGE = "The request is too large."
+# Each upload being received takes up to 400 MB of the server's disk until the route has it, so
+# only a few are received at once: a phone may hold 3 jobs at a time (MAX_ACTIVE_JOBS), and two
+# phones sending together still fit.
+MAX_CONCURRENT_UPLOADS = 8
+UPLOADS_BUSY = "The service is busy receiving other captures. Try again in a minute."
+
+# The checks of the upload route that need no body: (status, message) to refuse, else None.
+# It gets the Authorization header and the cookies.
+UploadAdmission = Callable[
+    [str | None, dict[str, str]], Awaitable[tuple[int, str | dict[str, object]] | None]
+]
 
 # The SPA: Rapier instantiates its embedded wasm, GLTFLoader may create blob: URLs.
 SPA_CSP = (
@@ -38,7 +50,7 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-async def _reject(send: Send, status: int, detail: str) -> None:
+async def _reject(send: Send, status: int, detail: str | dict[str, object]) -> None:
     body = json.dumps({"detail": detail}, ensure_ascii=False).encode("utf-8")
     await send(
         {
@@ -63,9 +75,10 @@ class GuardMiddleware:
     Starlette spools a multipart upload to disk and FastAPI parses a JSON body before the route
     and its rate limits run, so the limits have to sit here: a declared Content-Length is
     checked up front, a streamed body is counted as it arrives. Only the upload route may send
-    a capture; every other write is a few hundred bytes of JSON. An upload without a device key
-    or a session cookie is refused before a byte of it is read. Requests without an Origin
-    header (the phone app) pass the Origin check; browsers always send it on POST.
+    a capture; every other write is a few hundred bytes of JSON. An upload is admitted before a
+    byte of it is read: it needs a valid device key or session, the uploads rate limit and a free
+    place among the uploads being received. Requests without an Origin header (the phone app)
+    pass the Origin check; browsers always send it on POST.
     """
 
     def __init__(
@@ -76,7 +89,9 @@ class GuardMiddleware:
         upload_path: str,
         max_upload_bytes: int,
         upload_too_large: str,
-        session_cookie: str,
+        session_cookies: tuple[str, ...],
+        admit_upload: UploadAdmission | None = None,
+        max_concurrent_uploads: int = MAX_CONCURRENT_UPLOADS,
         max_body_bytes: int = MAX_JSON_BODY_BYTES,
     ) -> None:
         self.app = app
@@ -84,7 +99,10 @@ class GuardMiddleware:
         self.upload_path = upload_path
         self.max_upload_bytes = max_upload_bytes
         self.upload_too_large = upload_too_large
-        self.session_cookie = session_cookie
+        self.session_cookies = session_cookies
+        self.admit_upload = admit_upload
+        self.max_concurrent_uploads = max_concurrent_uploads
+        self.uploads_in_progress = 0
         self.max_body_bytes = max_body_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -100,9 +118,19 @@ class GuardMiddleware:
             await _reject(send, 403, "A request from another site was rejected.")
             return
         upload = scope["method"] == "POST" and scope["path"] == self.upload_path
-        if upload and not self._has_credentials(headers):
-            await _reject(send, 401, "Sign in to add a capture.")
-            return
+        if upload:
+            cookies = cookie_parser(headers.get("cookie", ""))
+            if not self._has_credentials(headers, cookies):
+                await _reject(send, 401, "Sign in to add a capture.")
+                return
+            if self.admit_upload is not None:
+                refusal = await self.admit_upload(headers.get("authorization"), cookies)
+                if refusal is not None:
+                    await _reject(send, *refusal)
+                    return
+            if self.uploads_in_progress >= self.max_concurrent_uploads:
+                await _reject(send, 503, UPLOADS_BUSY)
+                return
         limit, too_large = (
             (self.max_upload_bytes, self.upload_too_large)
             if upload
@@ -138,21 +166,21 @@ class GuardMiddleware:
             started = started or message["type"] == "http.response.start"
             await send(message)
 
+        if upload:
+            self.uploads_in_progress += 1
         try:
             await self.app(scope, counted, tracked_send)
         except _BodyTooLarge:
             pass
+        finally:
+            if upload:
+                self.uploads_in_progress -= 1
 
-    def _has_credentials(self, headers: dict[str, str]) -> bool:
-        """A device key or a session cookie is present; whether it is valid the route decides."""
+    def _has_credentials(self, headers: dict[str, str], cookies: dict[str, str]) -> bool:
+        """A device key or a session cookie is present; ``admit_upload`` checks that it is valid."""
         if headers.get("authorization", "").startswith("Bearer "):
             return True
-        cookies = SimpleCookie()
-        try:
-            cookies.load(headers.get("cookie", ""))
-        except CookieError:
-            return False
-        return self.session_cookie in cookies
+        return any(cookies.get(name) for name in self.session_cookies)
 
 
 class SecurityHeadersMiddleware:

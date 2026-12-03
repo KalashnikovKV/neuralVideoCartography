@@ -6,6 +6,32 @@ The release notes of the HTTP contract of the NVC Maps job service. The format f
 [Semantic Versioning](https://semver.org/) as [concepts/versioning.md](concepts/versioning.md)
 describes. How a change is made is in the same page.
 
+## [1.4.0] - 2026-12-03
+
+### Added
+
+- `POST /api/jobs` may answer `503` with "The service is busy receiving other captures. Try again
+  in a minute." when 8 captures are being received at once: each takes up to 400 MB of disk
+  until the route has it.
+
+### Changed
+
+- `POST /api/jobs` checks the device key or session, the permission to upload and the uploads
+  rate limit before it reads the body. The answers (`401`, `403`, `429`) and their texts are the
+  same; a refused upload is no longer received first.
+- Over HTTPS the cookies are named `__Host-nvc_session` and `__Host-nvc_pairing` (Secure,
+  `Path=/`, no `Domain`), so another site under `cloudapp.azure.com` cannot set them. A browser
+  signed in before the change keeps its `nvc_session` cookie until that session expires. Over
+  plain HTTP (the local stack) the names stay `nvc_session` and `nvc_pairing`.
+
+### Fixed
+
+- A capture whose `metadata.json` cannot be read (an unknown compression method, an encrypted
+  entry, a broken deflate stream, JSON nested too deep) is taken with its values unknown, as a
+  capture without the file, instead of answering `500`.
+- A zip whose central directory is too large is refused even when a second end record or a
+  ZIP64 record would have shown the check other numbers than the ones zipfile then uses.
+
 ## [1.3.0] - 2026-11-26
 
 ### Added

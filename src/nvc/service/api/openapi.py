@@ -10,12 +10,14 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import HTMLResponse
 from fastapi.routing import APIRoute
 
 # MAJOR.MINOR.PATCH of the HTTP contract, apart from the package version: MINOR adds
 # operations or optional fields, MAJOR removes or renames something
 # (docs/api/concepts/versioning.md).
-API_VERSION = "1.3.0"
+API_VERSION = "1.4.0"
 
 TITLE = "NVC Maps API"
 
@@ -99,3 +101,30 @@ def drop_impossible_validation_errors(app: FastAPI) -> None:
         return spec
 
     app.openapi = openapi  # type: ignore[method-assign]
+
+
+# Swagger UI of a pinned version with Subresource Integrity: if the file on the CDN ever changes,
+# the browser refuses it instead of running it on this site. To move to another version, take
+# the hashes of its two files: openssl dgst -sha384 -binary FILE | openssl base64 -A
+SWAGGER_UI = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.35.0"
+SWAGGER_FILES = {
+    "swagger-ui-bundle.js": (
+        "sha384-gjRm0bEPMeTmMh5jT2cHccIwCUZSTd8YC+j0d0sXw0MdGEfScduGpSyF3ZSSLkX9"
+    ),
+    "swagger-ui.css": "sha384-WlYgdmXYOOBWL5apwjDEZwN+U3HmXSSu5R6V5aGxEcf7z+KuRNwBhoxKVN1i3D5I",
+}
+
+
+def swagger_page(openapi_url: str) -> HTMLResponse:
+    """FastAPI's Swagger UI page, loading the pinned files with their integrity hashes."""
+    page = get_swagger_ui_html(
+        openapi_url=openapi_url,
+        title=f"{TITLE} - Swagger UI",
+        swagger_js_url=f"{SWAGGER_UI}/swagger-ui-bundle.js",
+        swagger_css_url=f"{SWAGGER_UI}/swagger-ui.css",
+    )
+    html = bytes(page.body).decode("utf-8")
+    for name, integrity in SWAGGER_FILES.items():
+        url = f'"{SWAGGER_UI}/{name}"'
+        html = html.replace(url, f'{url} integrity="{integrity}" crossorigin="anonymous"')
+    return HTMLResponse(html)

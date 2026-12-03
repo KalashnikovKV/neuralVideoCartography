@@ -1,4 +1,4 @@
-# NVC Maps API 1.3.0 — endpoint reference
+# NVC Maps API 1.4.0 — endpoint reference
 
 Generated from the code by `nvc-service api-docs`; do not edit by hand. The same content as [`openapi.json`](openapi.json) (OpenAPI 3.1.0), which Swagger UI shows at `/api/docs` when the service runs with `NVC_API_DOCS=1`.
 
@@ -813,6 +813,7 @@ Request body (`multipart/form-data`): [`Body_create_job`](#body_create_job).
 | 403 | A reviewer or reference workspace cannot add captures | [`Problem`](#problem) (`application/json`) |
 | 413 | Bundle is too large | [`Problem`](#problem) (`application/json`) |
 | 429 | Rate limit or the quota of maps in progress | [`Problem`](#problem) (`application/json`) |
+| 503 | The service is receiving the most captures it takes at once | [`Problem`](#problem) (`application/json`) |
 | 422 | The request does not match the schema | [`HTTPValidationError`](#httpvalidationerror) (`application/json`) |
 
 <details><summary>201</summary>
@@ -956,6 +957,16 @@ Request body (`multipart/form-data`): [`Body_create_job`](#body_create_job).
 ```json
 {
   "detail": "Three maps are already being built. Wait until one finishes."
+}
+```
+
+</details>
+
+<details><summary>503 busy</summary>
+
+```json
+{
+  "detail": "The service is busy receiving other captures. Try again in a minute."
 }
 ```
 

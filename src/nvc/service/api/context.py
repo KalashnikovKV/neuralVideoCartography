@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import redis
@@ -21,6 +23,14 @@ from nvc.service.settings import Settings
 
 SESSION_COOKIE = "nvc_session"
 PAIRING_COOKIE = "nvc_pairing"
+# Over HTTPS both cookies carry the __Host- prefix: a browser takes such a cookie only from this
+# very host (Secure, Path=/, no Domain). cloudapp.azure.com is not a public suffix, so without
+# the prefix another site under it could plant its own session cookie for this one.
+HOST_PREFIX = "__Host-"
+# Sessions opened before the prefix came keep their plain cookie until they expire (7 days, so
+# by 2026-12-12; then this fallback can go). A plain cookie is believed only for a session that
+# old, so another site cannot plant a session opened since.
+PLAIN_SESSIONS_BEFORE = datetime(2026, 12, 5, tzinfo=UTC)
 
 NOT_SIGNED_IN = (
     "You are not signed in. Open the sign-in page and scan its QR code with the NVC Maps app."
@@ -43,7 +53,8 @@ BROWSER_SESSION = APIKeyCookie(
     scheme_name="browserSession",
     description=(
         "The session of a signed-in browser: an httpOnly cookie set by the QR sign-in "
-        "(`POST /api/pairings/claim`), a one-time link or the reviewer link."
+        "(`POST /api/pairings/claim`), a one-time link or the reviewer link. Over HTTPS it is "
+        "named `__Host-nvc_session`."
     ),
     auto_error=False,
 )
@@ -52,7 +63,8 @@ PAIRING_SECRET = APIKeyCookie(
     scheme_name="pairingCookie",
     description=(
         "The secret of a sign-in in progress: an httpOnly cookie that `POST /api/pairings` "
-        "sets on the sign-in page; only that browser can take the session."
+        "sets on the sign-in page; only that browser can take the session. Over HTTPS it is "
+        "named `__Host-nvc_pairing`."
     ),
     auto_error=False,
 )
@@ -159,15 +171,44 @@ class AppContext:
             RATE_LIMITED.labels(bucket).inc()
             raise TooMany(SLOW_DOWN)
 
+    @property
+    def session_cookie(self) -> str:
+        return HOST_PREFIX + SESSION_COOKIE if self.settings.secure_cookies else SESSION_COOKIE
+
+    @property
+    def pairing_cookie(self) -> str:
+        return HOST_PREFIX + PAIRING_COOKIE if self.settings.secure_cookies else PAIRING_COOKIE
+
+    @property
+    def pairing_cookie_path(self) -> str:
+        # A __Host- cookie must have Path=/; over plain HTTP it stays on the pairing routes.
+        return "/" if self.settings.secure_cookies else "/api/pairings"
+
+    def session_of(self, cookies: Mapping[str, str]) -> str | None:
+        """The session token this browser sent, or None."""
+        session = cookies.get(self.session_cookie)
+        if session or not self.settings.secure_cookies:
+            return session or None
+        plain = cookies.get(SESSION_COOKIE)
+        if plain and self.access.opened_before(plain, PLAIN_SESSIONS_BEFORE):
+            return plain
+        return None
+
     def set_session(self, response: Response, session: str) -> None:
         response.set_cookie(
-            SESSION_COOKIE,
+            self.session_cookie,
             session,
             max_age=self.settings.session_ttl_sec,
             httponly=True,
             samesite="lax",
             secure=self.settings.secure_cookies,
         )
+
+    def clear_session(self, response: Response) -> None:
+        secure = self.settings.secure_cookies
+        response.delete_cookie(self.session_cookie, httponly=True, samesite="lax", secure=secure)
+        if secure:  # the plain cookie of a session opened before the prefix
+            response.delete_cookie(SESSION_COOKIE, httponly=True, samesite="lax", secure=True)
 
 
 def context(request: Request) -> AppContext:
@@ -179,9 +220,8 @@ def client_ip(request: Request) -> str:
 
 
 def _identify(request: Request) -> Caller:
-    who = context(request).access.identify(
-        request.headers.get("authorization"), request.cookies.get(SESSION_COOKIE)
-    )
+    ctx = context(request)
+    who = ctx.access.identify(request.headers.get("authorization"), ctx.session_of(request.cookies))
     if who is None:
         raise NotSignedIn(NOT_SIGNED_IN)
     return who

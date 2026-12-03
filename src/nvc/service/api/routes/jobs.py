@@ -25,6 +25,7 @@ from nvc.service.domain import jobs as domain
 from nvc.service.domain.access import Caller
 from nvc.service.domain.jobs import Added
 from nvc.service.models import JobView
+from nvc.service.security import UPLOADS_BUSY
 
 router = APIRouter(tags=["Jobs"])
 
@@ -111,6 +112,9 @@ def added_out(added: Added, response: Response) -> schemas.Job:
         ),
         413: problem("Bundle is too large", too_large=domain.TOO_LARGE),
         **BUILD_LIMITS,
+        503: problem(
+            "The service is receiving the most captures it takes at once", busy=UPLOADS_BUSY
+        ),
         **invalid(
             not_a_file={
                 "type": "value_error",
@@ -157,8 +161,9 @@ def create_job(
     The same bundle again returns the existing job; after a service error it queues that job
     again. A capture that failed on its own merits keeps its reason: it needs a new capture.
     """
+    # The guard has already checked the caller and the uploads rate limit before the body was
+    # read (``admit_upload``); the permission is checked again here, where the caller is known.
     ctx.jobs.check_uploader(who)
-    ctx.throttle("uploads", who.owner_id)
     return added_out(ctx.jobs.upload(who.owner_id, bundle.file, terms), response)
 
 

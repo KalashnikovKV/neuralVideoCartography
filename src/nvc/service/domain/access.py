@@ -11,7 +11,7 @@ The functions work inside a unit of work the caller opened (the CLI and the test
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Session
@@ -219,6 +219,11 @@ class AccessService:
     def sign_out(self, session: str) -> None:
         with self.units.begin() as db:
             end_session(db, session)
+
+    def opened_before(self, session: str, moment: datetime) -> bool:
+        """Whether this session was opened before ``moment`` (and still exists)."""
+        with self.units.begin() as db:
+            return BrowserSessions(db).opened_before(token_hash(session), moment)
 
     def ping(self) -> None:
         """One round trip to the database, for the health check."""

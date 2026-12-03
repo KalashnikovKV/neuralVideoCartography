@@ -7,8 +7,8 @@ produces. The browser runs the same composition check before upload.
 from __future__ import annotations
 
 import json
-import struct
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -20,11 +20,12 @@ MAX_UNPACKED_BYTES = 2 * 1024**3
 # stop a file made of nothing but directory entries.
 MAX_RAW_ENTRIES = 4 * MAX_ENTRIES
 MAX_DIRECTORY_BYTES = 8 * 1024 * 1024
-_END_RECORD = b"PK\x05\x06"
-_END_RECORD_SIZE = 22
-_ZIP64_LOCATOR = b"PK\x06\x07"
-_ZIP64_LOCATOR_SIZE = 20
-_ZIP64_RECORD = b"PK\x06\x06"
+# zipfile's own reader of the end record (ZIP64 included) and the positions of the entry count
+# and the directory size in what it returns. They are not public, so a test checks that the
+# Python in use still has them.
+_end_record_of = getattr(zipfile, "_EndRecData")
+_END_ENTRIES = getattr(zipfile, "_ECD_ENTRIES_TOTAL")
+_END_DIRECTORY_SIZE = getattr(zipfile, "_ECD_SIZE")
 
 PARTS = {
     "video": "video",
@@ -71,27 +72,20 @@ def _check_directory(path: Path) -> None:
     """Refuse a zip whose central directory alone is huge, before zipfile reads it.
 
     zipfile makes one object per entry before the entries can be counted, so a 400 MB file of
-    nothing but directory entries would take gigabytes of memory. The end record states the
-    count and the size of the directory; a file without one is left for zipfile to refuse.
+    nothing but directory entries would take gigabytes of memory. zipfile reads exactly as many
+    directory bytes as its end record states, so that record is taken from zipfile's own parser:
+    a second end record hidden in the file or a ZIP64 record cannot show this check other
+    numbers than the ones zipfile then uses. A file without an end record is left for zipfile
+    to refuse.
     """
-    size = path.stat().st_size
     with path.open("rb") as handle:
-        tail_size = min(size, _END_RECORD_SIZE + 0xFFFF)
-        handle.seek(size - tail_size)
-        tail = handle.read(tail_size)
-        at = tail.rfind(_END_RECORD)
-        if at < 0 or len(tail) - at < _END_RECORD_SIZE:
+        try:
+            end = _end_record_of(handle)
+        except OSError:
             return
-        entries, directory = struct.unpack_from("<HI", tail, at + 10)
-        locator = at - _ZIP64_LOCATOR_SIZE
-        if (entries == 0xFFFF or directory == 0xFFFFFFFF) and locator >= 0:
-            if tail[locator : locator + 4] == _ZIP64_LOCATOR:
-                (record,) = struct.unpack_from("<Q", tail, locator + 8)
-                handle.seek(record)
-                head = handle.read(56)
-                if head[:4] == _ZIP64_RECORD and len(head) == 56:
-                    entries, directory = struct.unpack_from("<QQ", head, 32)
-    if entries > MAX_RAW_ENTRIES or directory > MAX_DIRECTORY_BYTES:
+    if not end:
+        return
+    if end[_END_ENTRIES] > MAX_RAW_ENTRIES or end[_END_DIRECTORY_SIZE] > MAX_DIRECTORY_BYTES:
         raise BundleError(f"The capture has more than {MAX_ENTRIES} files.")
 
 
@@ -173,7 +167,17 @@ def _capture_info(
         # A few KB from the phone; a huge file is not read into memory.
         raw = archive.read(entry) if entry.file_size <= MAX_METADATA_BYTES else b"{}"
         metadata = json.loads(raw)
-    except (KeyError, ValueError, zipfile.BadZipFile):
+    except (
+        KeyError,
+        ValueError,
+        zipfile.BadZipFile,
+        # An unknown compression method, an encrypted entry, a broken deflate stream, JSON
+        # nested deeper than the parser goes: the values stay unknown, as for a missing file.
+        NotImplementedError,
+        RuntimeError,
+        EOFError,
+        zlib.error,
+    ):
         metadata = {}
     if not isinstance(metadata, dict):
         metadata = {}

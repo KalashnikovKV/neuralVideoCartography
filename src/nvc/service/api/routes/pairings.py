@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, Header, Request, Response, Security
 from nvc.service import schemas
 from nvc.service.api.context import (
     OPEN,
-    PAIRING_COOKIE,
     PAIRING_SECRET,
     PHONE_ONLY_ERROR,
     TOO_MANY,
@@ -74,10 +73,10 @@ def start_pairing(
     settings = ctx.settings
     created = ctx.pairing.start(user_agent or "")
     response.set_cookie(
-        PAIRING_COOKIE,
+        ctx.pairing_cookie,
         created.browser_secret,
         max_age=settings.pairing_ttl_sec + int(pairing.CLAIM_WINDOW.total_seconds()),
-        path="/api/pairings",
+        path=ctx.pairing_cookie_path,
         httponly=True,
         samesite="strict",
         secure=settings.secure_cookies,
@@ -99,14 +98,20 @@ def claim_pairing(
     `pending` — ask again in 2 seconds; `connected` — the session cookie is set; `expired` —
     start a new pairing. Without the pairing cookie the answer is `expired`.
     """
-    secret = request.cookies.get(PAIRING_COOKIE)
+    secret = request.cookies.get(ctx.pairing_cookie)
     if not secret:
         return schemas.PairingStatus(status="expired")
     result = ctx.pairing.claim(secret)
     if result in (pairing.PENDING, pairing.EXPIRED):
         return schemas.PairingStatus(status=cast(Literal["pending", "expired"], result))
     ctx.set_session(response, result)
-    response.delete_cookie(PAIRING_COOKIE, path="/api/pairings")
+    response.delete_cookie(
+        ctx.pairing_cookie,
+        path=ctx.pairing_cookie_path,
+        secure=ctx.settings.secure_cookies,
+        httponly=True,
+        samesite="strict",
+    )
     return schemas.PairingStatus(status="connected")
 
 

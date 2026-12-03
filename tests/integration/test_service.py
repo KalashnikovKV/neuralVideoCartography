@@ -316,6 +316,19 @@ def test_security_headers(client: TestClient) -> None:
     assert client.get("/api/docs").status_code == 404
 
 
+def test_the_swagger_page_loads_pinned_files_with_their_integrity(settings: Settings) -> None:
+    from dataclasses import replace
+
+    from nvc.service.api import create_app
+    from nvc.service.api.openapi import SWAGGER_FILES, SWAGGER_UI
+
+    page = TestClient(create_app(replace(settings, api_docs=True))).get("/api/docs")
+    assert page.status_code == 200
+    assert "swagger-ui-dist@5/" not in page.text
+    for name, integrity in SWAGGER_FILES.items():
+        assert f'"{SWAGGER_UI}/{name}" integrity="{integrity}" crossorigin="anonymous"' in page.text
+
+
 def test_link_tokens_are_kept_out_of_logs() -> None:
     assert redact_link_token("/t/secret") == "/t/***"
     assert redact_link_token("/auth/one-time-token") == "/auth/***"
@@ -666,6 +679,136 @@ def test_sign_out_ends_the_browser_session(client: TestClient) -> None:
     assert client.delete("/api/session").status_code == 204  # signing out twice is fine
 
 
+def https_client(settings: Settings) -> TestClient:
+    """The API as it runs in production, over HTTPS."""
+    from dataclasses import replace
+
+    from nvc.service.api import create_app
+
+    secure = replace(settings, public_url="https://test", secure_cookies=True)
+    return TestClient(create_app(secure), base_url="https://test", follow_redirects=False)
+
+
+def test_over_https_the_cookies_carry_the_host_prefix(settings: Settings) -> None:
+    computer = https_client(settings)
+    phone_app = new_client(computer)
+    phone = device(phone_app)
+
+    started = computer.post("/api/pairings")
+    pairing_cookie = started.headers["set-cookie"]
+    assert pairing_cookie.startswith("__Host-nvc_pairing=")
+    assert "Secure" in pairing_cookie and "Path=/;" in pairing_cookie
+    code = started.json()["code"]
+    approved = phone_app.post("/api/pairings/approve", json={"code": code}, headers=phone)
+    assert approved.status_code == 204
+
+    claimed = computer.post("/api/pairings/claim")
+    assert claimed.json() == {"status": "connected"}
+    cookies = claimed.headers.get_list("set-cookie")
+    assert any(c.startswith("__Host-nvc_session=") and "Secure" in c for c in cookies)
+    assert computer.cookies.get("__Host-nvc_session")
+    assert computer.get("/api/jobs").status_code == 200
+
+    signed_out = computer.delete("/api/session")
+    assert signed_out.status_code == 204
+    cleared = signed_out.headers.get_list("set-cookie")
+    assert any(c.startswith("__Host-nvc_session=") for c in cleared)
+    assert any(c.startswith("nvc_session=") for c in cleared)
+    assert computer.get("/api/jobs").status_code == 401
+
+
+def test_a_plain_session_cookie_is_believed_only_for_a_session_opened_before_the_prefix(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from nvc.service.api import context as api_context
+
+    session = link_token(settings, device(https_client(settings)))
+    signer = https_client(settings)
+    assert signer.post("/api/auth/redeem", json={"token": session}).status_code == 204
+    token = signer.cookies.get("__Host-nvc_session")
+    assert token
+
+    # The same session sent under the old plain name, as a browser signed in before the change.
+    old_browser = https_client(settings)
+    old_browser.cookies.set("nvc_session", token)
+    monkeypatch.setattr(api_context, "PLAIN_SESSIONS_BEFORE", datetime(2100, 1, 1, tzinfo=UTC))
+    assert old_browser.get("/api/jobs").status_code == 200
+    # A session opened after the change cannot be planted under the plain name.
+    monkeypatch.setattr(api_context, "PLAIN_SESSIONS_BEFORE", datetime(2000, 1, 1, tzinfo=UTC))
+    assert old_browser.get("/api/jobs").status_code == 401
+
+
+def test_an_upload_with_an_unknown_key_is_refused_like_the_route_would(client: TestClient) -> None:
+    refused = upload(client, bundle_bytes(), {"Authorization": "Bearer not-a-key"})
+    assert refused.status_code == 401
+    assert refused.json()["detail"].startswith("You are not signed in.")
+
+
+def _guard(app, **options):  # noqa: ANN001, ANN202
+    from nvc.service.security import GuardMiddleware
+
+    return GuardMiddleware(
+        app,
+        allowed_origin="http://test",
+        upload_path="/api/jobs",
+        max_upload_bytes=10_000_000,
+        upload_too_large="too large",
+        session_cookies=("nvc_session",),
+        **options,
+    )
+
+
+def _post_upload(guard, chunks: int = 50) -> tuple[int, int]:  # noqa: ANN001
+    """(status, body chunks the app was handed) for an upload through the guard."""
+    import asyncio
+
+    status: dict[str, int] = {}
+    handed = 0
+
+    async def receive():  # noqa: ANN202
+        nonlocal handed
+        handed += 1
+        return {"type": "http.request", "body": b"x" * 1024, "more_body": handed < chunks}
+
+    async def send(message):  # noqa: ANN001, ANN202
+        if message["type"] == "http.response.start":
+            status["code"] = message["status"]
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/jobs",
+        "headers": [(b"authorization", b"Bearer some-key")],
+    }
+    asyncio.run(guard(scope, receive, send))
+    return status["code"], handed
+
+
+def test_the_guard_refuses_an_upload_before_reading_a_byte_of_it() -> None:
+    async def reading_app(scope, receive, send):  # noqa: ANN001, ANN202
+        while (await receive()).get("more_body"):
+            pass
+        await send({"type": "http.response.start", "status": 201, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    async def refuse(authorization, cookies):  # noqa: ANN001, ANN202
+        return 401, "You are not signed in."
+
+    async def admit(authorization, cookies):  # noqa: ANN001, ANN202
+        return None
+
+    assert _post_upload(_guard(reading_app, admit_upload=refuse)) == (401, 0)
+    admitted = _guard(reading_app, admit_upload=admit)
+    assert _post_upload(admitted) == (201, 50)
+    assert admitted.uploads_in_progress == 0  # freed after the upload
+    assert _post_upload(_guard(reading_app, admit_upload=admit, max_concurrent_uploads=0)) == (
+        503,
+        0,
+    )
+
+
 def test_codes_qr_texts_and_browsers_are_read_strictly() -> None:
     from nvc.service.domain import pairing
 
@@ -730,7 +873,9 @@ def test_huge_zip_directory_is_refused_before_zipfile_reads_it(
     assert opened == []
 
 
-def test_zip64_directory_counts_are_read_from_the_zip64_record(tmp_path: Path) -> None:
+def test_a_zip64_end_of_nothing_but_directory_records_is_refused_before_zipfile_opens_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import struct
 
     # Only directory records, as a zip of millions of empty entries would end.
@@ -740,8 +885,115 @@ def test_zip64_directory_counts_are_read_from_the_zip64_record(tmp_path: Path) -
     path = tmp_path / "huge.zip"
     path.write_bytes(zip64_record + locator + end)
 
+    opened: list[Path] = []
+    monkeypatch.setattr(bundle.zipfile, "ZipFile", lambda *args, **kw: opened.append(args[0]))
+    with pytest.raises(bundle.BundleError):
+        bundle.read_bundle(path)
+    assert opened == []
+
+
+def _directory_only_zip(entries: int) -> bytes:
+    """Empty entries only: a central directory far longer than any capture has."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for number in range(entries):
+            archive.writestr(zipfile.ZipInfo(str(number), date_time=(2026, 1, 1, 0, 0, 0)), b"")
+    return buffer.getvalue()
+
+
+def test_a_second_end_record_inside_the_real_one_does_not_hide_a_huge_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import struct
+
+    data = bytearray(_directory_only_zip(40))
+    end = len(data) - 22
+    assert data[end : end + 4] == b"PK\x05\x06"
+    # The end record's own count fields hold the signature again; zipfile ignores those fields.
+    data[end + 8 : end + 12] = b"PK\x05\x06"
+    path = tmp_path / "hidden.zip"
+    path.write_bytes(bytes(data))
+    assert struct.unpack_from("<I", data, end + 12)[0] > 0  # the directory zipfile will read
+
+    monkeypatch.setattr(bundle, "MAX_DIRECTORY_BYTES", 100)
     with pytest.raises(bundle.BundleError, match="more than 5000 files"):
         bundle.read_bundle(path)
+
+
+def test_a_zip64_record_with_small_classic_fields_is_still_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import struct
+
+    raw = _directory_only_zip(40)
+    end = len(raw) - 22
+    directory_size, directory_offset = struct.unpack_from("<II", raw, end + 12)
+    # The classic record says one tiny entry; the ZIP64 record before it, which zipfile uses
+    # whenever its locator is there, says 40 entries.
+    zip64 = b"PK\x06\x06" + struct.pack(
+        "<QHHIIQQQQ", 44, 45, 45, 0, 0, 40, 40, directory_size, directory_offset
+    )
+    locator = b"PK\x06\x07" + struct.pack("<IQI", 0, end, 1)
+    classic = b"PK\x05\x06" + struct.pack("<HHHHIIH", 0, 0, 1, 1, 46, directory_offset, 0)
+    path = tmp_path / "zip64.zip"
+    path.write_bytes(raw[:end] + zip64 + locator + classic)
+    with zipfile.ZipFile(path) as archive:
+        assert len(archive.infolist()) == 40  # what zipfile itself would read
+
+    monkeypatch.setattr(bundle, "MAX_RAW_ENTRIES", 39)
+    with pytest.raises(bundle.BundleError, match="more than 5000 files"):
+        bundle.read_bundle(path)
+
+
+def test_the_python_in_use_still_has_the_zipfile_parts_the_check_relies_on() -> None:
+    assert callable(bundle._end_record_of)
+    assert (bundle._END_ENTRIES, bundle._END_DIRECTORY_SIZE) == (4, 5)
+
+
+def _with_metadata(raw: bytes, *, compress_type: int = zipfile.ZIP_STORED) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in (("video.mp4", b"video"), ("poses.json", b"{}")):
+            archive.writestr(name, data)
+        archive.writestr("depth/index.json", b"{}")
+        archive.writestr(zipfile.ZipInfo("metadata.json"), raw, compress_type=compress_type)
+    return buffer.getvalue()
+
+
+def _patch_metadata_headers(data: bytes, local: int, central: int, value: bytes) -> bytes:
+    """Overwrite one field in metadata.json's local and central headers."""
+    patched = bytearray(data)
+    for signature, at, name_length_at, name_at in (
+        (b"PK\x03\x04", local, 26, 30),
+        (b"PK\x01\x02", central, 28, 46),
+    ):
+        start = 0
+        while (header := patched.find(signature, start)) >= 0:
+            length = int.from_bytes(
+                patched[header + name_length_at : header + name_length_at + 2], "little"
+            )
+            if patched[header + name_at : header + name_at + length] == b"metadata.json":
+                patched[header + at : header + at + len(value)] = value
+            start = header + 4
+    return bytes(patched)
+
+
+def test_unreadable_metadata_leaves_the_values_unknown_instead_of_failing(tmp_path: Path) -> None:
+    broken_deflate = bytearray(_with_metadata(b'{"a": 1}' * 50, compress_type=zipfile.ZIP_DEFLATED))
+    start = broken_deflate.find(b"metadata.json") + len("metadata.json")
+    broken_deflate[start : start + 6] = b"\xff" * 6
+    cases = {
+        "deeply nested JSON": _with_metadata(b"[" * 100_000),
+        "unknown compression": _patch_metadata_headers(_with_metadata(b"{}"), 8, 10, b"\x63\x00"),
+        "encrypted entry": _patch_metadata_headers(_with_metadata(b"{}"), 6, 8, b"\x01\x00"),
+        "broken deflate": bytes(broken_deflate),
+    }
+    for name, data in cases.items():
+        path = tmp_path / "capture.zip"
+        path.write_bytes(data)
+        contents = bundle.read_bundle(path)
+        assert contents.info["duration_sec"] is None, name
+        assert contents.info["depth_frames"] == 0, name
 
 
 def test_a_file_that_is_not_a_zip_is_still_named_so(tmp_path: Path) -> None:

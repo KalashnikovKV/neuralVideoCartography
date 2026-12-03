@@ -131,7 +131,12 @@ def resolve_depth_index_path(
         return None
 
     relative = metadata.depth.index or "depth/index.json"
-    candidate = Path(metadata_path).expanduser().resolve().parent / relative
+    folder = Path(metadata_path).expanduser().resolve().parent
+    candidate = folder / relative
+    # The index comes from the capture itself: an absolute path or "../" must not reach a file
+    # outside the capture folder, so such an index counts as missing.
+    if folder not in candidate.resolve().parents:
+        return None
     return candidate if candidate.is_file() else None
 
 

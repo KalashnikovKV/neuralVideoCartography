@@ -154,6 +154,22 @@ def test_resolve_depth_index_path(lidar_metadata_path: Path) -> None:
     assert resolved.name == "index.json"
 
 
+def test_a_depth_index_outside_the_capture_counts_as_missing(
+    lidar_metadata_path: Path, tmp_path: Path
+) -> None:
+    metadata = load_capture_metadata(lidar_metadata_path)
+    assert metadata is not None and metadata.depth is not None
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "metadata.json").write_text("{}")
+    (tmp_path / "index.json").write_text("{}")  # a real file, but outside the capture
+    for index in ("../index.json", str(tmp_path / "index.json")):
+        outside = metadata.model_copy(
+            update={"depth": metadata.depth.model_copy(update={"index": index})}
+        )
+        assert resolve_depth_index_path(capture / "metadata.json", outside) is None
+
+
 def test_resolve_depth_index_path_when_unavailable(zone_metadata_path: Path) -> None:
     metadata = load_capture_metadata(zone_metadata_path)
     assert resolve_depth_index_path(zone_metadata_path, metadata) is None

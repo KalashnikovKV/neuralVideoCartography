@@ -16,9 +16,16 @@ OpenAPI document.
 from __future__ import annotations
 
 from fastapi import FastAPI, Response
+from starlette.concurrency import run_in_threadpool
 
-from nvc.service.api.context import SESSION_COOKIE, AppContext, rate_limits
-from nvc.service.api.errors import domain_error
+from nvc.service.api.context import (
+    HOST_PREFIX,
+    NOT_SIGNED_IN,
+    SESSION_COOKIE,
+    AppContext,
+    rate_limits,
+)
+from nvc.service.api.errors import STATUS, domain_error
 from nvc.service.api.openapi import (
     API_VERSION,
     DESCRIPTION,
@@ -28,24 +35,58 @@ from nvc.service.api.openapi import (
     TITLE,
     drop_impossible_validation_errors,
     operation_id,
+    swagger_page,
 )
 from nvc.service.api.routes import auth, devices, health, jobs, pairings, samples
 from nvc.service.api.routes.web import web_router
 from nvc.service.cache import DeviceKeys, JobLists, NoCache, RedisCache, redis_client
 from nvc.service.db import connect
 from nvc.service.domain.access import AccessService
-from nvc.service.domain.errors import DomainError
+from nvc.service.domain.errors import DomainError, NotSignedIn
 from nvc.service.domain.jobs import JobService, too_large
 from nvc.service.domain.pairing import PairingService
 from nvc.service.logs import METRICS_PATH, RequestContext
 from nvc.service.metrics import latest
 from nvc.service.queue import job_queue
 from nvc.service.repositories import units_of_work
-from nvc.service.security import GuardMiddleware, SecurityHeadersMiddleware, origin_of
+from nvc.service.security import (
+    GuardMiddleware,
+    SecurityHeadersMiddleware,
+    UploadAdmission,
+    origin_of,
+)
 from nvc.service.settings import Settings, load_settings
 from nvc.service.storage import LocalStore
 
 __all__ = ["SESSION_COOKIE", "create_app"]
+
+
+def admit_upload(ctx: AppContext) -> UploadAdmission:
+    """The upload route's checks that need no body, for the guard to run before reading it.
+
+    The same caller, permission and rate limit as the route, with the same answers, so a fake
+    key or a phone over its limit costs one lookup instead of a 400 MB upload to disk.
+    """
+
+    def decide(
+        authorization: str | None, cookies: dict[str, str]
+    ) -> tuple[int, str | dict[str, object]] | None:
+        try:
+            who = ctx.access.identify(authorization, ctx.session_of(cookies))
+            if who is None:
+                raise NotSignedIn(NOT_SIGNED_IN)
+            ctx.jobs.check_uploader(who)
+            ctx.throttle("uploads", who.owner_id)
+        except DomainError as exc:
+            return STATUS[type(exc)], exc.detail
+        return None
+
+    async def admit(
+        authorization: str | None, cookies: dict[str, str]
+    ) -> tuple[int, str | dict[str, object]] | None:
+        return await run_in_threadpool(decide, authorization, cookies)
+
+    return admit
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -63,7 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_tags=TAGS,
         servers=SERVERS,
         generate_unique_id_function=operation_id,
-        docs_url="/api/docs" if settings.api_docs else None,
+        docs_url=None,  # the page is added below, with pinned Swagger UI files
         redoc_url=None,
         openapi_url="/api/openapi.json" if settings.api_docs else None,
     )
@@ -90,7 +131,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # The multipart envelope around the zip is a few hundred bytes; 1 MB is plenty.
         max_upload_bytes=settings.max_upload_bytes + 1024 * 1024,
         upload_too_large=too_large(settings.max_upload_bytes),
-        session_cookie=SESSION_COOKIE,
+        session_cookies=(HOST_PREFIX + SESSION_COOKIE, SESSION_COOKIE),
+        admit_upload=admit_upload(app.state.context),
     )
     # Outermost: every answer, a refusal of the guard included, carries the request id, and
     # an exception no route handled becomes a JSON 500 here.
@@ -98,6 +140,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     for module in (devices, pairings, auth, jobs, samples, health):
         app.include_router(module.router)
+    if settings.api_docs:
+        app.add_api_route(
+            "/api/docs",
+            lambda: swagger_page("/api/openapi.json"),
+            methods=["GET"],
+            include_in_schema=False,
+        )
     drop_impossible_validation_errors(app)
 
     @app.get(METRICS_PATH, include_in_schema=False)

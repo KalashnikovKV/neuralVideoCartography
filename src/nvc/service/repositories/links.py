@@ -120,6 +120,15 @@ class BrowserSessions:
         ).first()
         return (row.id, row.kind) if row else None
 
+    def opened_before(self, token_hash: str, moment: datetime) -> bool:
+        """Whether this session exists and was opened before ``moment``."""
+        row = self.db.execute(
+            select(BrowserSession.token_hash).where(
+                and_(BrowserSession.token_hash == token_hash, BrowserSession.created_at < moment)
+            )
+        ).first()
+        return row is not None
+
     def delete_expired(self, moment: datetime) -> int:
         result = self.db.execute(
             delete(BrowserSession)
