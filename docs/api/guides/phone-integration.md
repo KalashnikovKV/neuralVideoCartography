@@ -98,9 +98,12 @@ The service identifies a bundle by the SHA-256 of the file, per owner. See
 | `400` | `{"missing": ["LiDAR depth"], "message": "The capture is missing: LiDAR depth."}` | Show `message`; record again |
 | `400` | `{"missing": [], "message": "This file is not a zip archive."}` | Send a zip |
 | `401` | `"Sign in to add a capture."` | No key was sent |
+| `401` | `"You are not signed in. Open the sign-in page and scan its QR code with the NVC Maps app."` | The key is unknown: register the phone again |
+| `403` | `"Captures are added from the NVC Maps app on a phone."` | The caller is not a phone with a device key |
 | `413` | `"The capture file is larger than 400 MB."` | Record a shorter capture |
 | `429` | `"Three maps are already being built. Wait until one finishes."` | Wait for a job to finish, then retry |
 | `429` | `"Too many requests. Try again in a few minutes."` | Back off: [rate limits](../concepts/rate-limits.md) |
+| `503` | `"The service is busy receiving other captures. Try again in a minute."` | Wait a minute and send the same capture again; it does not use up an upload of the hour |
 
 The full list is in [../concepts/errors.md](../concepts/errors.md).
 

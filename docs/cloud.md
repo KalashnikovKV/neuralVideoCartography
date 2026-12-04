@@ -169,8 +169,10 @@ Needs the Azure CLI signed in, the GitHub CLI (`gh`), the SSH key `~/.ssh/nvc_ma
 | 6 | `deploy/azure/server.sh status`, then `stop` | Check the address, then switch off |
 
 `deploy` refuses uncommitted changes and a commit whose CI run is not green; then it starts the
-VM, ships the committed code (`git archive`), syncs the Grafana password, writes `.env` from the
-vault, dumps the database to Blob Storage, runs `docker compose up -d --build`, and waits for
+VM, ships the committed code of both repositories (`git archive`), sets up the host
+(`host_setup`: journald retention, the `sshd` hardening file, and the `nvc-block-metadata` unit,
+which is switched on again when it is not enabled or not active), syncs the Grafana password,
+writes `.env` from the vault, dumps the database to Blob Storage, runs `docker compose up -d --build`, and waits for
 `https://nvc-maps.polandcentral.cloudapp.azure.com/api/health`. `rollback` returns to the
 previous release. The pipeline side is described in `docs/ci-cd.md`.
 

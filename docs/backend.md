@@ -55,8 +55,8 @@ set up). Every part is its own container
 - Routes contain no SQL, no rules and no transactions: a rule changes in `domain/`, a query in
   `repositories/`; the domain services open the units of work.
 - The OpenAPI document is generated from the code; the browser client generates its types from it.
-- Tests run against a real PostgreSQL with the real roles, triggers and views (285 tests,
-  88 % coverage).
+- Tests run against a real PostgreSQL with the real roles, triggers and views (292 tests,
+  about 88 % coverage).
 
 **Negative:**
 
@@ -80,7 +80,7 @@ src/nvc/service/
 │   ├── __init__.py         create_app: the composition root, middleware, routers
 │   ├── context.py          AppContext (services), caller (who is calling), rate limits, cookies
 │   ├── errors.py           domain errors → status codes, in one table
-│   └── routes/             devices, pairings, auth, jobs, samples, web — one module per resource
+│   └── routes/             devices, pairings, auth, jobs, samples, health, web — one module per resource
 ├── domain/                 business rules: no HTTP, no SQL; the services own the units of work
 │   ├── access.py           AccessService: device keys, links, sessions, reviewer workspaces, Caller
 │   ├── pairing.py          PairingService: connecting a computer by QR code or typed code
@@ -221,15 +221,49 @@ answers `{"detail": {"missing": [...], "message": "..."}}`:
 | Status | When                                                                  |
 | ------ | --------------------------------------------------------------------- |
 | 400    | A bundle without its parts, a malformed code or QR text               |
-| 401    | No device key and no live session, or an upload without either       |
-| 403    | A cross-site write; a caller of the wrong kind (only a phone uploads) |
+| 401    | No device key and no live session, or an upload without either (from the guard, before the body) |
+| 403    | A cross-site write; a caller of the wrong kind (only a phone uploads; from the guard for an upload) |
 | 404    | No such job, file, pairing or sample — or it belongs to someone else  |
 | 409    | A file of a job that has not succeeded                                |
 | 410    | A one-time link that was used or has expired                          |
-| 413    | An upload over 400 MB, any other body over 64 KB                      |
+| 413    | An upload over 400 MB (the declared size is checked first), any other body over 64 KB |
 | 422    | A request that does not match its schema                              |
 | 429    | A rate limit, or three builds already queued or running               |
 | 500    | Anything unexpected: the same JSON shape, details only in the log     |
+| 503    | `POST /api/jobs` while 8 captures are already being received          |
+
+### What happens to an upload
+
+`POST /api/jobs` is admitted by the request guard (`security.py`, `GuardMiddleware`, with
+`admit_upload` in `api/__init__.py`) before the body is read. The checks run in this order and the
+first that fails answers:
+
+1. Origin of a cross-site write: `403`.
+2. A device key or a session cookie is present: otherwise `401` "Sign in to add a capture."
+3. The declared `Content-Length` is over the limit: `413`.
+4. 8 uploads are already being received: `503` "The service is busy receiving other captures.
+   Try again in a minute."
+5. Admission: the caller is looked up (`401` when not signed in), must be a phone (`403`), and
+   must be under the uploads rate limit of 20 an hour (`429`).
+
+The `413` and the `503` come before the rate limit, so they do not use up one of the 20 uploads.
+The guard sits inside `SecurityHeadersMiddleware`, so its refusals carry the security headers.
+The cap of three active (queued or running) builds is checked later, once the capture is known:
+the same capture sent again returns its job (`200`) even at the cap. A sample whose build the
+service failed is built again by `POST /api/samples/{id}/build`, as a capture is by `POST /api/jobs`.
+
+The zip is then read without unpacking it (`bundle.py`): at most 5 000 entries (20 000 raw
+entries and a central directory up to 8 MiB are tolerated before the check), 2 GiB unpacked, and
+`metadata.json` up to 1 MiB. A file outside the capture (an absolute path or `..`) answers `400`
+"The capture has a file that points outside it."; names Python cannot read or an unsupported zip
+version answer `400` "This file is not a zip archive.". A `metadata.json` that cannot be read
+leaves the duration, size and depth values unknown; it is not an error. The form field `terms`
+takes only `YYYY-MM-DD` with the digits 0-9 (`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`).
+
+Cookies: over HTTPS the names are `__Host-nvc_session` and `__Host-nvc_pairing` (Secure,
+`Path=/`, no `Domain`); over plain HTTP they are `nvc_session` and `nvc_pairing` (the pairing
+cookie has `Path=/api/pairings`). A plain `nvc_session` is still accepted over HTTPS for a session
+opened before 2026-12-05 (`PLAIN_SESSIONS_BEFORE` in `api/context.py`); signing out clears both.
 
 ### Error handling and logging
 
@@ -245,6 +279,24 @@ answers `{"detail": {"missing": [...], "message": "..."}}`:
 ```json
 {"time": "2026-11-18T09:57:51.625Z", "level": "info", "logger": "nvc.worker", "message": "job_b1d067db422e success in 8 s", "job_id": "job_b1d067db422e", "status": "success", "duration_ms": 8012}
 ```
+
+### What the build adds: the safety square
+
+By default the build adds geometry the sensor did not measure (`safety_square` in
+`PipelineConfig`, on by default; `_lay_zone_floor` in `reconstruct/pipeline.py`). It is a 0.80 m
+square at floor level under the zone, and the outer rim of the map is dropped straight down onto
+it (`fill_gap_above_square` in `reconstruct/hole_capping.py`). The square closes the map from
+below, so a character does not fall into the void. It can be turned off per capture:
+`metadata.json` may carry `safety_square: false`, and the phone app has the setting Settings →
+Map → "Safety square". With it off the map is only what the sensor saw.
+
+Checked on 4 December 2026 on the sample S1, built twice in the production image: with the
+square off the build also succeeds, the collision mesh covers 99.6 % of the 80 × 80 cm zone
+(100 % with it), and the walk physics test of the web client (`physics.test.ts`, the real Rapier
+engine) passes 26 of its 27 checks: the character falls through at none of the 25 grid points
+and crosses the zone edge to edge, but near one corner it finds no flat place to stand for
+5 seconds. With the square all 27 pass. The visual mesh has 9,284 faces without the square and
+10,298 with it; the collision mesh 2,320 and 2,557.
 
 ### Why a build fails
 
@@ -315,7 +367,7 @@ commands run in the repository root.
 | 7   | Global error handling                         | ✅     | `api/errors.py` for domain errors, `logs.RequestContext` for the rest                                    | `curl -i $SITE/api/jobs`: 401 with JSON `{"detail": …}`; test `test_an_unexpected_error_is_a_json_500_with_the_request_id`                                                                                                                     |
 | 8   | Structured logging                            | ✅     | JSON lines with request id or job id (`logs.py`)                                                         | `curl -sI $SITE/api/health` shows `x-request-id`; locally `docker compose logs api` prints one JSON line per request; tests `test_every_answer_carries_a_request_id_and_one_log_line`, `test_log_lines_are_json_with_the_job_and_extra_fields` |
 | 9   | Production deployment, reachable from outside | ✅     | Azure VM, https://nvc-maps.polandcentral.cloudapp.azure.com, Let's Encrypt; `deploy/azure/server.sh`     | `curl $SITE/api/health` returns `{"status":"ok"}`; the reviewer link from the submission e-mail opens the whole flow                                                                                                                           |
-| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 285 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` 88 %, fails under 70 % (CI)             | GitHub Actions → the latest CI run → job Test: `275 passed`, `Total coverage: 88.12%`; locally README, _Tests and coverage_                                                                                                                    |
+| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 292 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` about 88 %, fails under 70 % (CI)             | GitHub Actions → the latest CI run → job Test: the run summary shows the passed count, and the log says "Required test coverage of 70.0% reached"; locally README, _Tests and coverage_                                                                                                                    |
 | 11  | No paid libraries                             | ✅     | All dependencies are open source                                                                         | Dependencies in `pyproject.toml`                                                                                                                                                                                                               |
 | 12  | No vulnerable packages                        | ✅     | `pip-audit` clean in CI on the exact versions of `constraints.txt`, the ones the image installs                          | CI step _Audit dependencies_; locally `pip-audit`                                                                                                                                                                                              |
 | 13  | Version control                               | ✅     | Git history on GitHub                                                                                    | `git log` or the commit list on GitHub                                                                                                                                                                                                         |
@@ -353,10 +405,10 @@ commands run in the repository root.
 | Microservices               | ⚠️     | API, worker and web client run and deploy as separate containers; they share one database            |
 | Asynchronous communication  | ✅     | RabbitMQ queue `builds`: durable, persistent messages with confirms, prefetch 1, ack after outcome   |
 | Caching                     | ✅     | Redis: device keys (1 h), job lists (60 s, versioned invalidation), shared rate-limit windows        |
-| Monitoring                  | ✅     | Prometheus scrapes the API, the worker and RabbitMQ; Grafana dashboard `NVC Maps service` (30 panels) |
+| Monitoring                  | ✅     | Prometheus scrapes the API, the worker and RabbitMQ; Grafana dashboard `NVC Maps service` (25 panels in 5 rows) |
 | Log management              | ⚠️     | Structured JSON logs ready for a collector; no ELK or Loki deployed                                   |
 | Request tracing             | ⚠️     | nginx's `X-Request-ID` reaches the API logs; the worker logs the job id, not the request id          |
-| Alerting                    | ✅     | 9 rules (API, worker or broker down, 5xx share, slow API, failing builds, backlog, memory) with unit tests; Alertmanager, Telegram receiver optional |
+| Alerting                    | ✅     | 9 rules (API, worker or broker down, 5xx share, slow API, failing builds, backlog, no consumer of the build queue, memory) with unit tests; Alertmanager, Telegram receiver optional |
 | Quality gates               | ⚠️     | Lint, audit, 70 % coverage gate, alert-rule tests in CI; no SonarQube, no deploy step to gate         |
 
 **Legend:** ✅ implemented · ⚠️ partial · ❌ not implemented

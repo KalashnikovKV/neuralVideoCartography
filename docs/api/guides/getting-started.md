@@ -92,6 +92,9 @@ curl -s -i -c jar.txt $BASE/t/<token>
 # set-cookie: nvc_session=...; HttpOnly; Max-Age=604800; Path=/; SameSite=lax
 ```
 
+This is the local stack over plain HTTP. Over HTTPS the cookie is `__Host-nvc_session` and has
+`Secure`.
+
 Later calls send the cookie with `-b jar.txt`. Or open the link in a browser.
 
 ### Option C: a one-time link of the team

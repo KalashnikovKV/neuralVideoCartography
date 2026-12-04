@@ -10,8 +10,8 @@ takes which is in the `security` of every operation in
 | Scheme | Type | Where | Created by | Lives |
 | ------ | ---- | ----- | ---------- | ----- |
 | `deviceKey` | HTTP bearer | `Authorization: Bearer <device key>` | `POST /api/devices` | No expiry |
-| `browserSession` | API key in a cookie | Cookie `nvc_session` | QR sign-in (`POST /api/pairings/claim`), team link (`POST /api/auth/redeem`), reviewer link (`GET /t/{token}`) | 7 days (`session_ttl_sec`), or until sign-out or disconnect |
-| `pairingCookie` | API key in a cookie | Cookie `nvc_pairing` | `POST /api/pairings` | 7 minutes: 2 minutes of the pairing and 5 minutes to take the session after approval; removed when the session is taken |
+| `browserSession` | API key in a cookie | Cookie `nvc_session` (over HTTPS `__Host-nvc_session`) | QR sign-in (`POST /api/pairings/claim`), team link (`POST /api/auth/redeem`), reviewer link (`GET /t/{token}`) | 7 days (`session_ttl_sec`), or until sign-out or disconnect |
+| `pairingCookie` | API key in a cookie | Cookie `nvc_pairing` (over HTTPS `__Host-nvc_pairing`) | `POST /api/pairings` | 7 minutes: 2 minutes of the pairing and 5 minutes to take the session after approval; removed when the session is taken |
 
 Operations that take no credentials ("open"): `POST /api/devices`, `POST /api/pairings`,
 `POST /api/auth/redeem`. `POST /api/pairings/claim` takes only the pairing cookie.
@@ -53,10 +53,20 @@ worker's daily purge.
 
 ## Cookie flags
 
+Over HTTPS (`NVC_PUBLIC_URL` starts with `https://`) the cookies carry the `__Host-` prefix, so
+another site under the same parent domain cannot set them. Over plain HTTP (the local stack) they
+have the plain names.
+
 | Cookie | `HttpOnly` | `SameSite` | `Secure` | `Path` | `Max-Age` |
 | ------ | ---------- | ---------- | -------- | ------ | --------- |
-| `nvc_session` | yes | `Lax` | when `NVC_PUBLIC_URL` starts with `https://` | `/` | 604800 (7 days) |
-| `nvc_pairing` | yes | `Strict` | as above | `/api/pairings` | 420 (7 minutes) |
+| `__Host-nvc_session` (HTTPS) | yes | `Lax` | yes | `/` | 604800 (7 days) |
+| `__Host-nvc_pairing` (HTTPS) | yes | `Strict` | yes | `/` | 420 (7 minutes) |
+| `nvc_session` (plain HTTP) | yes | `Lax` | no | `/` | 604800 (7 days) |
+| `nvc_pairing` (plain HTTP) | yes | `Strict` | no | `/api/pairings` | 420 (7 minutes) |
+
+A `__Host-` cookie has `Secure`, `Path=/` and no `Domain`. Over HTTPS a plain `nvc_session` is
+still accepted for a session opened before 2026-12-05, so a browser signed in before the rename is
+not signed out. Sign-out clears both names.
 
 On HTTPS the service also sends `Strict-Transport-Security: max-age=31536000`. For `POST`,
 `PUT`, `PATCH` and `DELETE` an `Origin` header must equal the service's own origin; see
@@ -68,7 +78,7 @@ On HTTPS the service also sends `Strict-Transport-Security: max-age=31536000`. F
 | --------- | :--------: | :-------------: | ----- |
 | `register_device` | open | open | 10 an hour per address |
 | `start_pairing` | open | open | |
-| `claim_pairing` | | | Needs the `nvc_pairing` cookie |
+| `claim_pairing` | | | Needs the pairing cookie (`nvc_pairing`, over HTTPS `__Host-nvc_pairing`) |
 | `inspect_pairing`, `approve_pairing` | yes | `403` | Phone only |
 | `list_computers`, `disconnect_computer` | yes | `403` | Phone only |
 | `redeem_login_link` | open | open | |
@@ -89,9 +99,22 @@ two cases are never told apart. The same holds for a computer id of another phon
 **Order of checks.** The phone-only operations check the credential before they read the body: a
 missing credential is `401` and a browser session `403`, not a validation error. A `401` has one
 text for every route: `"You are not signed in. Open the sign-in page and scan its QR code with
-the NVC Maps app."` The upload `POST /api/jobs` is also refused with `401` and `"Sign in to add a
-capture."` by the guard when it carries neither a Bearer header nor a session cookie, before a
-byte of the body is read; whether a credential that is present is valid is decided by the route.
+the NVC Maps app."`
+
+The upload `POST /api/jobs` is admitted by the request guard before the body is read. The guard
+checks, in this order, and the first failure answers:
+
+1. `Origin` that is not the service's own: `403`.
+2. Neither a Bearer header nor a session cookie: `401` `"Sign in to add a capture."`
+3. A declared `Content-Length` over the limit: `413`.
+4. 8 uploads already being received: `503`.
+5. Admission: the caller is looked up (`401` when the key or session is not valid), must be a
+   phone with a device key or a `device` session (`403`), and must be under the uploads rate
+   limit of 20 an hour (`429`).
+
+The route runs only after that. The cap of 3 active builds is checked once the capture is known,
+so the same capture sent again returns its job (`200`) even at the cap. The refusals of the guard
+carry the same security headers as every other answer.
 
 ## Token handling advice
 

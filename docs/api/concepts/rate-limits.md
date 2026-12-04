@@ -27,7 +27,7 @@ Notes:
   phone's bucket. A reviewer workspace has its own owner.
 - **`uploads` counts every call that reaches the check**, also an upload that turns out to be a
   repeat (200) or is refused by the quota of maps in progress. The check for a caller that may
-  not upload (`403`) comes first and is not counted.
+  not upload (`403`) comes first and is not counted. So do a `413` for a declared size over the limit and a `503` while 8 uploads are being received.
 - **Not limited:** all `GET /api/...` calls, `GET /api/session`, `DELETE /api/session`,
   `GET /api/computers`, `DELETE /api/computers/{id}`.
 - `POST /api/pairings/claim` is not rate limited and declares no `429`. The client polls it
@@ -49,9 +49,18 @@ An owner may have at most three jobs `queued` or `running` (`MAX_ACTIVE_JOBS = 3
 different texts, so a client can tell them apart (the quota text is the `busy` example, the rate
 limit text is `rate_limit`).
 
-The quota is checked before the body is processed and again under a lock on the owner row when
-the job is added, so two uploads that arrive together cannot both pass. A repeat of a sample
-that was built before returns its job (`200`) before the quota is checked.
+The quota is checked after the capture is known, and again under a lock on the owner row when
+the job is added, so two uploads that arrive together cannot both pass. The same capture sent
+again returns its job (`200`) even at the quota, as does a repeat of a sample that was built
+before.
+
+## Uploads received at once
+
+The service receives at most 8 captures at the same time (`MAX_CONCURRENT_UPLOADS` in
+`security.py`): each takes up to 400 MB of disk until the route has it. A ninth `POST /api/jobs`
+answers `503` with `"The service is busy receiving other captures. Try again in a minute."` The
+answer comes before the uploads rate limit, so it does not use up one of the 20 uploads an hour,
+and neither does a `413`. Wait a minute and send the same capture again.
 
 ## Size limits
 

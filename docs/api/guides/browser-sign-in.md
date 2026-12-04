@@ -1,6 +1,6 @@
 # Tutorial: signing a browser in
 
-A browser has no device key. It gets a session cookie, `nvc_session`, in one of three ways:
+A browser has no device key. It gets a session cookie in one of three ways (`__Host-nvc_session` over HTTPS, `nvc_session` over plain HTTP, see below):
 
 | Way | For | Where it starts |
 | --- | --- | --------------- |
@@ -47,8 +47,9 @@ curl -s -i -c jar.txt -X POST $BASE/api/pairings
 }
 ```
 
-and sets the cookie `nvc_pairing`: `HttpOnly`, `SameSite=Strict`, `Path=/api/pairings`, `Secure`
-on an HTTPS service, valid for 7 minutes (the 2 minutes of the pairing plus a 5 minute window to
+and sets the pairing cookie: `HttpOnly`, `SameSite=Strict`. Over HTTPS it is `__Host-nvc_pairing`
+with `Secure` and `Path=/` (a `__Host-` cookie needs both and has no `Domain`); over plain HTTP it
+is `nvc_pairing` with `Path=/api/pairings`. It is valid for 7 minutes (the 2 minutes of the pairing plus a 5 minute window to
 take the session after approval). The page cannot read it. It is the secret that takes the
 session; the QR code and the code only tell the phone which computer asks.
 
@@ -85,8 +86,10 @@ While this waits, the phone does `inspect` and `approve`
 
 ### The session
 
-The `nvc_session` cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` on an HTTPS service,
-`Max-Age` 7 days. Check it:
+The session cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age` 7 days. Over HTTPS it is
+`__Host-nvc_session` with `Secure` and no `Domain`; over plain HTTP, `nvc_session`. Over HTTPS the
+service still accepts a plain `nvc_session` for a session opened before 2026-12-05, and
+sign-out clears both names. A cookie jar of a client handles the names by itself. Check it:
 
 ```bash
 curl -s -b jar.txt $BASE/api/session

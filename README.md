@@ -66,13 +66,13 @@ pytest --cov --cov-report=term --cov-report=html           # HTML report: htmlco
 Without the three test containers the service tests are skipped locally (in CI they fail on
 purpose, so a missing container cannot pass unnoticed).
 
-285 tests: `tests/unit/` (pipeline and pure logic, with a whole LiDAR build of a synthetic
+292 tests: `tests/unit/` (pipeline and pure logic, with a whole LiDAR build of a synthetic
 capture, 134), `tests/integration/` (the service against real PostgreSQL, Redis and RabbitMQ, the
-API through FastAPI, 132) and `tests/contract/` (the OpenAPI document equals the code, 19); 88 % of
+API through FastAPI, 139) and `tests/contract/` (the OpenAPI document equals the code, 19); about 88 % of
 `src/nvc` covered, the build fails below 70 %.
 Every CI run keeps `reports/junit.xml`, `reports/coverage.xml` and the HTML report
 `reports/htmlcov/` in the `service-<commit>` artifact and writes the counts to the run summary.
-The web client (197 tests, 100 %, plus 3 end-to-end tests in a real browser) and the phone app (270 tests, 98 %) run theirs in their own CI.
+The web client (197 tests, 100 %, plus 3 end-to-end tests in a real browser) and the phone app (276 tests, 98 %) run theirs in their own CI.
 
 
 ## Service (API + worker)
@@ -90,12 +90,12 @@ workspace, picks one of the sample captures recorded with the phone app and buil
 with `NVC_API_DOCS=1` (off by default).
 
 ```bash
-cp .env.example .env                              # once: four database passwords (git ignores .env)
+cp .env.example .env                              # once: seven passwords, Telegram optional (git ignores .env)
 docker compose up --build                         # Postgres → migrations → API + worker + web client (nvc-walk, cloned next to this repository) → http://localhost:8000
 docker compose exec api nvc-service test-link     # issue / replace the reviewer link (ends open reviewer sessions)
 docker compose exec api nvc-service add-reference /data/S1.zip --label "S1 · Pillow on a sofa" --note "What the reviewer should expect"
 docker compose exec api nvc-service login-link    # one-time browser link for the service team
-docker compose exec api nvc-service purge         # at once; the worker also runs it daily: captures not opened for 90 days, reviewer workspaces after 7, and expired sessions and spent links
+docker compose exec api nvc-service purge         # at once; the worker also runs it daily: captures not opened for 90 days, reviewer workspaces after 7, expired sessions and spent links, pairings expired over 10 minutes, and stray uploads older than 24 hours
 ```
 
 The API hands each new job to the worker through RabbitMQ (queue `builds`); Redis caches
@@ -103,7 +103,8 @@ device keys and the job lists the apps poll, and keeps the rate limits shared by
 processes. Monitoring runs in the same stack, on localhost only: Grafana http://localhost:3000
 (user `admin`, password `GRAFANA_ADMIN_PASSWORD`), Prometheus :9090, Alertmanager :9093,
 RabbitMQ console :15672. Alerts go to Telegram when `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`
-are set (`deploy/monitoring/README.md`).
+are set (`deploy/monitoring/README.md`). The worker's own metrics port, 9101 (`NVC_METRICS_PORT`),
+is internal to the compose network and is not published.
 
 API and worker share one image (`Dockerfile`) and run as separate containers; the browser client
 has its own image in nvc-walk (nginx, forwards `/api` and `/t/` to the API) and is deployed apart.
@@ -239,6 +240,7 @@ bundle (video, poses, metadata, LiDAR depth)
   → zone / floor crop
   → mesh (fusion + marching cubes)
   → clean + simplify visual / collision
+  → safety square (on by default)
   → map.glb, collision.glb, manifest.json, bounds.json, report.json
 ```
 
@@ -248,6 +250,7 @@ Rules aligned with the diploma spec:
 - Reconstruction failure → **`fail`**; never substitute a placeholder room.
 - Export in **sensor meters**. The mesh is centered; the manifest records `centered` and `geometry_scale` 1.0. Gameplay character scale is chosen by the importer, not by this pipeline.
 - `map.glb` carries the colours of the video per vertex (linear, as glTF requires), smooth normals and one matte material (metallic 0, roughness 0.9). Without a material, engines and browsers use the glTF default, which is fully metallic and renders the map dark.
+- **Safety square.** By default the build adds a 0.80 m white square at floor level under the zone and drops the outer rim of the map straight down onto it, so a character does not fall into the void. This geometry was not measured by the sensor. It is on by default (`safety_square` in `PipelineConfig`) and can be turned off per capture: `metadata.json` may carry `safety_square: false`, and the phone app has the setting Settings → Map → "Safety square".
 
 ## Quality budgets (TZ §7, S1/S2 LiDAR)
 

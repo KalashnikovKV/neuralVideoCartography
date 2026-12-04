@@ -89,4 +89,4 @@ visible within 60 seconds at the latest.
 | Package files of a job | For the life of the job; they never change once it succeeded | |
 
 "Opened" means `GET /api/jobs/{job_id}` by the owner: it restarts the 90 days. The list does not.
-The worker runs the purge once a day; `nvc-service purge` deletes expired captures and reviewer workspaces at once (not sessions, links or pairings).
+The worker runs the purge once a day. Besides captures and reviewer workspaces it deletes expired sessions and spent links, pairings expired over 10 minutes, and stray uploads older than 24 hours. `nvc-service purge` deletes expired captures and reviewer workspaces at once (not sessions, links or pairings).

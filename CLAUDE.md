@@ -33,6 +33,8 @@ nvc-service schema-sql > db/schema.sql        # after changing a migration
 
 - Target Python 3.12 (same as the Docker image and CI), line length 100.
 - Missing/invalid poses or failed reconstruction → `fail`. Never fabricate a trajectory or placeholder geometry.
+  The one documented exception is the safety square under a built map (`safety_square`, on by default, off per capture);
+  README and docs/backend.md describe it — keep them in step when it changes.
 - Geometry stays in sensor meters, Y-up, centered; `geometry_scale` 1.0. Map zone is fixed 0.8 m.
 - Budgets: `map.glb` ≤ 50k triangles / 25 MB; collision ≤ 25% of visual faces, ≥ 100 faces, ≤ 8 MB.
 - Heavy deps (open3d, torch) are optional — guard imports via `nvc.platform`.

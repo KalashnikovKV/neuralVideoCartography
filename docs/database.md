@@ -330,7 +330,7 @@ reviewer; the workspace is removed after 7 days.
 ## 11. Running it
 
 ```bash
-cp .env.example .env                              # fill in four passwords
+cp .env.example .env                              # fill in seven passwords (Telegram is optional)
 docker compose up --build                         # db → migrate → api, worker → web
 docker compose stop worker                        # demo files do not exist: keep the worker
 docker compose exec api nvc-service seed-demo     #   from rejecting the demo's queued jobs

@@ -31,7 +31,8 @@ Texts are the ones in `openapi.json`.
 | When | Text | What the client does |
 | ---- | ---- | -------------------- |
 | A bundle lacks parts | `{"missing": ["LiDAR depth"], "message": "The capture is missing: LiDAR depth."}`. `missing` holds `video`, `camera poses`, `metadata`, `LiDAR depth` | Show `message`; the user records again. Retrying the same file cannot help |
-| The upload is not a zip | `{"missing": [], "message": "This file is not a zip archive."}` | Send the capture zip |
+| The upload is not a zip, its file names cannot be read, or it needs a zip version the service does not support | `{"missing": [], "message": "This file is not a zip archive."}` | Send the capture zip |
+| The zip has a file outside it (an absolute path or `..`) | `{"missing": [], "message": "The capture has a file that points outside it."}` | Record again; the file was not made by the app |
 | `inspect` or `approve` got both or neither of `qr` and `code` | `Send either the QR code or the typed code.` | Send exactly one |
 | The QR text is not an NVC Maps pairing | `This is not an NVC Maps sign-in QR code.` | Scan the QR code of the sign-in page |
 | The typed code is malformed | `The code has 8 letters and digits, like KQ7P-4XHM.` | Ask the user to type it again |
@@ -42,13 +43,14 @@ Texts are the ones in `openapi.json`.
 | ---- | ---- | -------------------- |
 | No device key and no live session | `You are not signed in. Open the sign-in page and scan its QR code with the NVC Maps app.` | Browser: go to the sign-in page. Phone: if the JSON `401` comes from the service, the key is unknown (database reset): forget it and register again |
 | `POST /api/jobs` with neither a Bearer header nor a session cookie (from the guard) | `Sign in to add a capture.` | Send the credential |
+| `POST /api/jobs` with a key or session the service does not know (from the guard, before the body is read) | `You are not signed in. Open the sign-in page and scan its QR code with the NVC Maps app.` | As for any `401` |
 
 ### 403 Forbidden: `NotAllowed` and the guard
 
 | When | Text | What the client does |
 | ---- | ---- | -------------------- |
 | A browser session calls a phone-only operation (`inspect`, `approve`, `list_computers`, `disconnect_computer`, `delete_job`) | `Only the NVC Maps app on your phone can do this.` | Do it from the phone with its device key |
-| A caller that cannot upload (a `reference` or `guest` session) calls `POST /api/jobs` | `Captures are added from the NVC Maps app on a phone.` | Upload from a phone |
+| A caller that cannot upload (a `reference` or `guest` session) calls `POST /api/jobs` (from the guard, before the body is read) | `Captures are added from the NVC Maps app on a phone.` | Upload from a phone |
 | A caller that is not a reviewer calls `list_samples` or `build_sample` | `Sample captures are available with the reviewer link.` | Open the reviewer link |
 | A write with an `Origin` header that is not the service's own (guard) | `A request from another site was rejected.` | Call from the service's own page or without `Origin` |
 
@@ -81,7 +83,7 @@ A job, a file or a computer of another owner is "not found", the same as one tha
 
 | When | Text | What the client does |
 | ---- | ---- | -------------------- |
-| An upload over 400 MB | `The capture file is larger than 400 MB.` | Record a shorter capture |
+| An upload over 400 MB (the declared `Content-Length` is checked before the body is read) | `The capture file is larger than 400 MB.` | Record a shorter capture |
 | Any other body over 64 KB (guard) | `The request is too large.` | A bug of the client: these bodies are a few hundred bytes. This text is in `security.py` and not in `openapi.json` |
 
 ### 422 Validation Error: FastAPI
@@ -105,7 +107,18 @@ one, a file sent as text, an unknown `status` filter. Operations whose parameter
 | When | Text | What the client does |
 | ---- | ---- | -------------------- |
 | A rate limit bucket is full | `Too many requests. Try again in a few minutes.` | Wait; see [rate-limits.md](rate-limits.md) |
-| The owner already has three maps queued or running (`POST /api/jobs`, `POST /api/samples/{id}/build`) | `Three maps are already being built. Wait until one finishes.` | Poll the jobs; retry when one is `success` or `fail` |
+| The owner already has three maps queued or running (`POST /api/jobs`, `POST /api/samples/{id}/build`), and the capture is a new one: the same capture sent again returns its job (`200`) even then | `Three maps are already being built. Wait until one finishes.` | Poll the jobs; retry when one is `success` or `fail` |
+
+### 503 Service unavailable: the guard
+
+| When | Text | What the client does |
+| ---- | ---- | -------------------- |
+| `POST /api/jobs` while 8 captures are already being received (each takes up to 400 MB of disk until the route has it) | `The service is busy receiving other captures. Try again in a minute.` | Wait a minute and send the same capture again. The answer does not use up one of the 20 uploads an hour |
+
+The `401`, `403`, `413`, `429` and `503` of `POST /api/jobs` come from the request guard before the
+body is read, in this order: `Origin` (`403`), credentials present (`401`), declared size (`413`),
+8 uploads in progress (`503`), then the caller (`401`), the permission (`403`) and the uploads
+rate limit (`429`). The `413` and the `503` are not counted in the rate limit.
 
 ### 500 Internal error
 

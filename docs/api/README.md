@@ -22,8 +22,8 @@ document and the entry point: the table of contents below lists every file of th
 | Release notes | [CHANGELOG.md](CHANGELOG.md) | What changed in the contract, by version |
 | Examples | [examples/README.md](examples/README.md) | Runnable scripts and real answers captured from the service |
 
-Related: the back-end criterion [../backend.md](../backend.md), the system design
-the pipeline sections of the [README](../../README.md#pipeline).
+Related: the back-end criterion [../backend.md](../backend.md), the system design in
+[architecture.md](architecture.md) and the pipeline sections of the [README](../../README.md#pipeline).
 
 ## Architecture Decision Record
 
@@ -172,7 +172,7 @@ redocly.yaml                lint rules (Redocly recommended set)
 | Schemas | PascalCase | `Job`, `PairingStatus`, `BundleRejected` |
 | Examples | named by the situation | `missing_parts`, `not_a_zip`, `rate_limit`, `busy` |
 
-**Versioning approach:** `info.version` of the document (now `1.4.0`) follows Semantic
+**Versioning approach:** `info.version` of the document (now `1.4.1`) follows Semantic
 Versioning and is not part of the URL. See [concepts/versioning.md](concepts/versioning.md).
 
 **Formatting rules**

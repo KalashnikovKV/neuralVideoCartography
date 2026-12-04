@@ -67,10 +67,11 @@ Every request passes the middleware in this order. The first one is the outermos
 ```mermaid
 flowchart TB
   req["Request"] --> rc["RequestContext<br/>request id, log line, JSON 500"]
-  rc --> guard["GuardMiddleware<br/>POST, PUT, PATCH, DELETE only"]
-  guard -->|"Origin differs: 403<br/>upload without credentials: 401<br/>body too large: 413"| out["Answer"]
-  guard --> sec["SecurityHeaders<br/>adds headers to the answer"]
-  sec --> route["Route"]
+  rc --> sec
+  guard["GuardMiddleware<br/>POST, PUT, PATCH, DELETE only"]
+  sec["SecurityHeaders<br/>adds headers to every answer"] --> guard
+  guard -->|"Origin differs: 403<br/>upload without credentials: 401<br/>declared size too large: 413<br/>8 uploads in progress: 503<br/>caller 401, not a phone 403, rate limit 429"| out["Answer"]
+  guard --> route["Route"]
   route --> dep["Dependency caller or phone<br/>device key or session, else 401 or 403"]
   dep --> thr["throttle: rate limit bucket, else 429"]
   thr --> dom["Domain service<br/>rules, raises DomainError"]
@@ -84,17 +85,21 @@ flowchart TB
 | Step | What happens | Where |
 | ---- | ------------ | ----- |
 | `RequestContext` | Takes `X-Request-ID` from the request if it looks like an id (8 to 128 characters of letters, digits, `.`, `_`, `-`), else makes one; returns it in every answer; writes one JSON log line; turns an unhandled exception into a `500` with `{"detail": ...}` | `src/nvc/service/logs.py` |
-| `GuardMiddleware` | Only for unsafe methods: refuses an `Origin` that is not the service's own, an upload with neither a Bearer header nor a session cookie, and a body over the limit | `src/nvc/service/security.py` |
+| `GuardMiddleware` | Only for unsafe methods. Refuses, in this order: an `Origin` that is not the service's own (`403`); an upload with neither a Bearer header nor a session cookie (`401`); a declared length over the limit (`413`); an upload when 8 are already being received (`503`). For `POST /api/jobs` it then runs the admission before the body is read: the caller lookup (`401`), the phone-only permission (`403`) and the uploads rate limit of 20 an hour (`429`). Any other body is counted as it arrives against 64 KB (`413`) | `src/nvc/service/security.py` |
 | `SecurityHeadersMiddleware` | Adds `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, a CSP (not under `/api/docs`) and HSTS on HTTPS | `src/nvc/service/security.py` |
 | Route | Reads the request, calls the dependency and the domain, shapes the answer | `src/nvc/service/api/routes/` |
-| `caller` or `phone` | `caller` accepts a device key or a session cookie; `phone` accepts only a device key and answers 403 to a session. Device keys are looked up through Redis for an hour; sessions are always read from the database | `src/nvc/service/api/context.py`, `domain/access.py` |
+| `caller` or `phone` | `caller` accepts a device key or a session cookie (`__Host-nvc_session` over HTTPS, `nvc_session` over plain HTTP; a plain `nvc_session` is still believed over HTTPS for a session opened before 2026-12-05); `phone` accepts only a device key and answers 403 to a session. Device keys are looked up through Redis for an hour; sessions are always read from the database | `src/nvc/service/api/context.py`, `domain/access.py` |
 | `throttle` | Counts the call in a rate limit bucket; refuses with 429 | `api/context.py`, `security.py` |
 | Domain | Rules (quota of three maps in progress, deduplication, ownership); raises a `DomainError` | `src/nvc/service/domain/` |
 | Repositories | Every query; one transaction per unit of work | `src/nvc/service/repositories/` |
 | Exception handler | One table from `DomainError` class to status; body `{"detail": ...}` | `src/nvc/service/api/errors.py` |
 
-Because the guard sits outside `SecurityHeaders`, an answer that the guard itself refuses
-carries `X-Request-ID` but not the security headers.
+The guard sits inside `SecurityHeaders` and `RequestContext`, so an answer that the guard itself
+refuses carries the security headers and `X-Request-ID` like every other answer.
+
+For an upload the guard has already done the caller lookup, the permission check and the rate
+limit when the route starts; the route looks the caller up again to know the owner and checks the permission again. The cap of
+three active builds is checked after the capture is known (below).
 
 ## Sequence 1: upload and build of a capture
 
@@ -109,14 +114,15 @@ sequenceDiagram
   participant Q as RabbitMQ
   participant W as Worker
   P->>G: POST /api/jobs, Bearer key, multipart bundle
-  G->>A: credentials present, size ok
+  G->>G: Origin, credentials, declared size, 8 uploads at once
+  G->>G: admission: caller, phone only, rate limit
+  G->>A: the body is read from here
   A->>A: caller: device key to owner
-  A->>A: throttle uploads
   A->>D: upload(owner, stream)
-  D->>DB: count queued or running jobs (max 3)
   D->>D: write to a temp file, SHA-256, check the zip parts
   D->>DB: latest job with this hash?
   alt not seen before
+    D->>DB: count queued or running jobs (max 3)
     D->>S: store the zip
     D->>DB: insert capture and job queued, commit
     D->>Q: publish job id

@@ -41,8 +41,8 @@ Consequences for a client:
   map. Treat `200` and `201` alike: you have a job.
 - Do not change the zip between attempts (a different file is a different capture and a new
   job).
-- The quota is checked first: a repeat while three maps are in progress answers `429` (`busy`)
-  even though it would have returned an existing job.
+- The quota is checked after the capture is known: a repeat while three maps are in progress
+  returns its existing job (`200`), not `429`. A new capture at the quota answers `429` (`busy`).
 - Each call counts in the `uploads` bucket ([rate-limits.md](rate-limits.md)).
 
 ## Requeue after a service error

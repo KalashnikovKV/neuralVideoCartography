@@ -3,7 +3,7 @@
 ## The contract version
 
 The version of the HTTP contract is `info.version` of
-[openapi.json](../reference/openapi.json): `1.3.0`. It is the constant `API_VERSION` in
+[openapi.json](../reference/openapi.json): `1.4.1`. It is the constant `API_VERSION` in
 `src/nvc/service/api/openapi.py`. It follows Semantic Versioning and is separate from the version
 of the Python package.
 
@@ -29,6 +29,11 @@ Every change is written in [../CHANGELOG.md](../CHANGELOG.md).
 | Changing a status code of a documented answer (for example `200` to `201`) | Adding a new error status for a new case |
 | Changing a credential, cookie name or its scheme | Changing a rate limit within the same buckets |
 | Tightening a limit so that a documented request is refused (400 MB to 100 MB) | Raising a limit |
+
+A cookie rename is MAJOR when a client that holds the old cookie stops working. Version 1.4.0
+renamed the cookies only over HTTPS (`__Host-nvc_session`, `__Host-nvc_pairing`) and kept
+accepting the old `nvc_session` for sessions opened before the change, so no client broke: it was
+a MINOR change.
 
 Clients must ignore fields they do not know. The status of a job is documented as four values;
 a fifth would be a MAJOR change.
