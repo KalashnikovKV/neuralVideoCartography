@@ -187,8 +187,9 @@ class JobService:
         The upload is written once, on the store's volume, and renamed under its key.
         ``terms_version`` is the date of the capture terms the sender accepted; it is kept with
         a new capture (a capture sent again keeps the version it was first sent with).
+        The cap of active builds is checked after the capture is known (``_add``,
+        ``_queue_again``), so sending the same capture again returns its job even at the cap.
         """
-        self._check_room(owner_id)
         with self.store.incoming() as path:
             sha, size = self._receive(stream, path)
             contents = _check_bundle(path)
@@ -228,8 +229,13 @@ class JobService:
                 raise NotFound(NO_SAMPLE)
             sample, built = found[0]
             if built is not None:
-                return Added(jobs.view(built), created=False)
+                view = jobs.view(built)
+                if view.status != FAIL or view.fault != FAULT_SERVICE:
+                    return Added(view, created=False)
             active = jobs.active_count(owner_id)
+        if built is not None:
+            # The service failed, not the sample: building it again builds it again.
+            return self._queue_again(owner_id, built)
         if active >= MAX_ACTIVE_JOBS:
             raise TooMany(BUSY)
         job_id = new_job_id()
@@ -248,12 +254,6 @@ class JobService:
             video_height=sample.video_height,
             depth_frames=sample.depth_frames,
         )
-
-    def _check_room(self, owner_id: str) -> None:
-        with self.units.begin() as db:
-            active = Jobs(db).active_count(owner_id)
-        if active >= MAX_ACTIVE_JOBS:
-            raise TooMany(BUSY)
 
     def _receive(self, stream: BinaryIO, path: Path) -> tuple[str, int]:
         """Write the upload to disk with its SHA-256 and size, stopping at the size limit."""
@@ -312,6 +312,9 @@ class JobService:
             with self.units.begin() as db:
                 jobs = Jobs(db)
                 existing = jobs.latest_with_hash(owner_id, sha)
+                if existing is None:
+                    # Not the same capture added twice: another constraint failed.
+                    raise
                 return Added(jobs.view(existing.id), created=False)
         self._queued(owner_id, job_id, source)
         return Added(view, created=True)

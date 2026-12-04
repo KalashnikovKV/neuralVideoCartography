@@ -157,13 +157,19 @@ host_setup() {
     cmp -s $files/sshd-hardening.conf $sshd || {
       sudo install -D -m 644 $files/sshd-hardening.conf $sshd
       if sudo sshd -t; then
-        sudo systemctl reload ssh || true
-        echo 'ssh: keys only, no root login, no X11'
+        if sudo systemctl reload ssh; then
+          echo 'ssh: keys only, no root login, no X11'
+        else
+          echo 'ssh: settings installed; the daemon was not reloaded, they apply when it starts'
+        fi
       else
         sudo rm -f $sshd
         echo 'ssh: the new settings did not pass sshd -t and were not applied' >&2
       fi; }
-    cmp -s $files/block-metadata.service $metadata || {
+    # Also when the file is there but the unit is not running: a failed start is tried again.
+    cmp -s $files/block-metadata.service $metadata \
+      && systemctl is-enabled --quiet nvc-block-metadata.service \
+      && systemctl is-active --quiet nvc-block-metadata.service || {
       sudo install -D -m 644 $files/block-metadata.service $metadata
       sudo systemctl daemon-reload
       sudo systemctl enable nvc-block-metadata.service 2>/dev/null

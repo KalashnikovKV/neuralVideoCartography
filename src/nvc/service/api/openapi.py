@@ -17,7 +17,7 @@ from fastapi.routing import APIRoute
 # MAJOR.MINOR.PATCH of the HTTP contract, apart from the package version: MINOR adds
 # operations or optional fields, MAJOR removes or renames something
 # (docs/api/concepts/versioning.md).
-API_VERSION = "1.4.0"
+API_VERSION = "1.4.1"
 
 TITLE = "NVC Maps API"
 

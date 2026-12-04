@@ -117,14 +117,30 @@ class Contents:
         return missing_parts(self.names)
 
 
+def _check_names(names: list[str]) -> None:
+    """Every file stays inside the bundle, as ``extract`` will require: no absolute path, no "..".
+    Checked on upload, so such a zip is refused at once instead of failing in the worker."""
+    for name in names:
+        path = PurePosixPath(name)
+        if path.is_absolute() or ".." in path.parts:
+            raise BundleError("The capture has a file that points outside it.")
+
+
 def read_bundle(path: Path) -> Contents:
     """Entry names of a bundle within the size limits and what the database keeps about it;
     BundleError for anything that is not such a bundle."""
     try:
         with _open(path) as archive:
             entries = _checked_entries(archive)
-            return Contents([info.filename for info in entries], _capture_info(archive, entries))
-    except zipfile.BadZipFile as exc:
+            names = [info.filename for info in entries]
+            _check_names(names)
+            return Contents(names, _capture_info(archive, entries))
+    except (
+        zipfile.BadZipFile,
+        # A name marked UTF-8 that is not, or a "version needed" zipfile does not know.
+        UnicodeDecodeError,
+        NotImplementedError,
+    ) as exc:
         raise BundleError("This file is not a zip archive.") from exc
 
 

@@ -1,4 +1,4 @@
-# NVC Maps API 1.4.0 — endpoint reference
+# NVC Maps API 1.4.1 — endpoint reference
 
 Generated from the code by `nvc-service api-docs`; do not edit by hand. The same content as [`openapi.json`](openapi.json) (OpenAPI 3.1.0), which Swagger UI shows at `/api/docs` when the service runs with `NVC_API_DOCS=1`.
 
@@ -1006,10 +1006,10 @@ Request body (`multipart/form-data`): [`Body_create_job`](#body_create_job).
         "body",
         "terms"
       ],
-      "msg": "String should match pattern '^\\d{4}-\\d{2}-\\d{2}$'",
+      "msg": "String should match pattern '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'",
       "input": "yesterday",
       "ctx": {
-        "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
       }
     }
   ]

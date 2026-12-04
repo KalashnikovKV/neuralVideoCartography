@@ -996,6 +996,142 @@ def test_unreadable_metadata_leaves_the_values_unknown_instead_of_failing(tmp_pa
         assert contents.info["depth_frames"] == 0, name
 
 
+def _patched_zip(new_name: bytes = b"", *, utf8: bool = False, version: int | None = None) -> bytes:
+    """A small capture whose last entry gets another name, the UTF-8 flag or a 'version needed'."""
+    data = bytearray(bundle_bytes())
+    old = b"depth/index.json"
+    if new_name:
+        assert len(new_name) == len(old)
+    for signature, flag_at, version_at, name_at in (
+        (b"PK\x03\x04", 6, 4, 30),
+        (b"PK\x01\x02", 8, 6, 46),
+    ):
+        header = data.find(signature)
+        while header >= 0:
+            if data[header + name_at : header + name_at + len(old)] == old:
+                if new_name:
+                    data[header + name_at : header + name_at + len(old)] = new_name
+                if utf8:
+                    flags = int.from_bytes(data[header + flag_at : header + flag_at + 2], "little")
+                    data[header + flag_at : header + flag_at + 2] = (flags | 0x800).to_bytes(
+                        2, "little"
+                    )
+                if version is not None and signature == b"PK\x01\x02":
+                    data[header + version_at : header + version_at + 2] = version.to_bytes(
+                        2, "little"
+                    )
+            header = data.find(signature, header + 4)
+    return bytes(data)
+
+
+def test_a_reviewer_builds_a_sample_again_after_a_service_failure(
+    client: TestClient, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with units_of_work(connect(settings.database_url)).begin() as db:
+        link = access.replace_test_link(db)
+    sample_zip = Path(settings.storage_dir / "S1.zip")
+    sample_zip.write_bytes(bundle_bytes(salt="sample"))
+    monkeypatch.setenv("NVC_DATABASE_URL", settings.database_url)
+    monkeypatch.setenv("NVC_STORAGE_DIR", str(settings.storage_dir))
+    assert main(["add-reference", str(sample_zip), "--label", "S1", "--note", "A sample"]) == 0
+    reviewer = client
+    reviewer.get(f"/t/{link}")
+    sample = reviewer.get("/api/samples").json()[0]["id"]
+    job_id = reviewer.post(f"/api/samples/{sample}/build").json()["id"]
+
+    def crash(*_: object) -> builds.BuildOutcome:
+        return builds.BuildOutcome("crash", "build process exited with code -9 without an outcome")
+
+    # The reference workspace's own build of the sample may be queued first: fail until ours.
+    for _ in range(3):
+        if reviewer.get(f"/api/jobs/{job_id}").json()["status"] != "queued":
+            break
+        run_queued(settings, crash)
+    assert reviewer.get(f"/api/jobs/{job_id}").json()["status"] == "fail"
+    again = reviewer.post(f"/api/samples/{sample}/build")
+    assert again.status_code == 201
+    assert again.json()["id"] == job_id and again.json()["status"] == "queued"
+
+
+def test_a_zip_python_cannot_read_is_named_so_instead_of_a_500(client: TestClient) -> None:
+    phone = device(client)
+    for data in (
+        _patched_zip(b"\xff\xfe" + b"x" * 14, utf8=True),  # marked UTF-8, but it is not
+        _patched_zip(version=64),  # a "version needed" above what zipfile reads
+    ):
+        refused = upload(client, data, phone)
+        assert refused.status_code == 400
+        assert refused.json()["detail"]["message"] == "This file is not a zip archive."
+
+
+def test_a_zip_with_a_file_outside_it_is_refused_on_upload(client: TestClient) -> None:
+    refused = upload(client, _patched_zip(b"../../escape.txt"), device(client))
+    assert refused.status_code == 400
+    assert refused.json()["detail"]["message"] == "The capture has a file that points outside it."
+
+
+def test_terms_with_digits_other_than_0_to_9_are_a_validation_error(client: TestClient) -> None:
+    refused = client.post(
+        "/api/jobs",
+        files={"bundle": ("capture.zip", bundle_bytes(), "application/zip")},
+        data={"terms": "２０２６-１１-２６"},  # full-width digits match \\d, not the database
+        headers=device(client),
+    )
+    assert refused.status_code == 422
+
+
+def test_the_same_capture_at_the_cap_of_three_builds_returns_its_job(client: TestClient) -> None:
+    phone = device(client)
+    first = upload(client, bundle_bytes(salt="0"), phone).json()["id"]
+    for index in (1, 2):
+        assert upload(client, bundle_bytes(salt=str(index)), phone).status_code == 201
+    again = upload(client, bundle_bytes(salt="0"), phone)
+    assert again.status_code == 200 and again.json()["id"] == first
+    assert upload(client, bundle_bytes(salt="3"), phone).status_code == 429
+
+
+def test_refusals_of_the_guard_carry_the_security_headers(client: TestClient) -> None:
+    refused = upload(client, bundle_bytes())
+    assert refused.status_code == 401
+    assert refused.headers["x-content-type-options"] == "nosniff"
+    assert "frame-ancestors 'none'" in refused.headers["content-security-policy"]
+
+
+def test_free_refusals_come_before_the_admission_that_counts_the_rate_limit() -> None:
+    import asyncio
+
+    admitted: list[str] = []
+
+    async def app(scope, receive, send):  # noqa: ANN001, ANN202
+        await send({"type": "http.response.start", "status": 201, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    async def admit(authorization, cookies):  # noqa: ANN001, ANN202
+        admitted.append(authorization)
+        return None
+
+    def post(guard, length: int) -> int:  # noqa: ANN001
+        status: dict[str, int] = {}
+
+        async def receive():  # noqa: ANN202
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):  # noqa: ANN001, ANN202
+            if message["type"] == "http.response.start":
+                status["code"] = message["status"]
+
+        headers = [(b"authorization", b"Bearer key"), (b"content-length", str(length).encode())]
+        scope = {"type": "http", "method": "POST", "path": "/api/jobs", "headers": headers}
+        asyncio.run(guard(scope, receive, send))
+        return status["code"]
+
+    assert post(_guard(app, admit_upload=admit), 20_000_000) == 413  # over the size limit
+    assert post(_guard(app, admit_upload=admit, max_concurrent_uploads=0), 10) == 503
+    assert admitted == []  # neither used up an upload of the phone
+    assert post(_guard(app, admit_upload=admit), 10) == 201
+    assert admitted == ["Bearer key"]
+
+
 def test_a_file_that_is_not_a_zip_is_still_named_so(tmp_path: Path) -> None:
     path = tmp_path / "notes.zip"
     path.write_bytes(b"plain text")

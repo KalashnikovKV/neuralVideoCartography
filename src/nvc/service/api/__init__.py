@@ -120,11 +120,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.add_exception_handler(DomainError, domain_error)
     app.add_middleware(
-        SecurityHeadersMiddleware,
-        hsts=settings.secure_cookies,
-        skip_csp_prefix="/api/docs" if settings.api_docs else None,
-    )
-    app.add_middleware(
         GuardMiddleware,
         allowed_origin=origin_of(settings.public_url),
         upload_path="/api/jobs",
@@ -133,6 +128,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         upload_too_large=too_large(settings.max_upload_bytes),
         session_cookies=(HOST_PREFIX + SESSION_COOKIE, SESSION_COOKIE),
         admit_upload=admit_upload(app.state.context),
+    )
+    # Wraps the guard, so its refusals carry the security headers too.
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        hsts=settings.secure_cookies,
+        skip_csp_prefix="/api/docs" if settings.api_docs else None,
     )
     # Outermost: every answer, a refusal of the guard included, carries the request id, and
     # an exception no route handled becomes a JSON 500 here.

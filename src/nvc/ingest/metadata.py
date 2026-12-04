@@ -135,9 +135,12 @@ def resolve_depth_index_path(
     candidate = folder / relative
     # The index comes from the capture itself: an absolute path or "../" must not reach a file
     # outside the capture folder, so such an index counts as missing.
-    if folder not in candidate.resolve().parents:
+    try:
+        if folder not in candidate.resolve().parents:
+            return None
+        return candidate if candidate.is_file() else None
+    except (OSError, ValueError):  # a NUL or another character no file name may have
         return None
-    return candidate if candidate.is_file() else None
 
 
 def estimate_pose_horizontal_span_m(poses_path: Path | str | None) -> float | None:

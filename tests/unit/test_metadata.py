@@ -163,7 +163,7 @@ def test_a_depth_index_outside_the_capture_counts_as_missing(
     capture.mkdir()
     (capture / "metadata.json").write_text("{}")
     (tmp_path / "index.json").write_text("{}")  # a real file, but outside the capture
-    for index in ("../index.json", str(tmp_path / "index.json")):
+    for index in ("../index.json", str(tmp_path / "index.json"), "depth/in\x00dex.json"):
         outside = metadata.model_copy(
             update={"depth": metadata.depth.model_copy(update={"index": index})}
         )

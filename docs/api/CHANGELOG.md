@@ -6,6 +6,24 @@ The release notes of the HTTP contract of the NVC Maps job service. The format f
 [Semantic Versioning](https://semver.org/) as [concepts/versioning.md](concepts/versioning.md)
 describes. How a change is made is in the same page.
 
+## [1.4.1] - 2026-12-04
+
+### Fixed
+
+- `POST /api/jobs`: a declared body over the size limit (`413`) and the answer `503` while 8
+  captures are being received no longer use up one of the phone's 20 uploads an hour.
+- `POST /api/jobs`: sending the same capture again while three builds are in progress returns
+  its job (`200`), as for any other repeat, instead of `429`.
+- `POST /api/jobs`: `terms` takes only the digits 0–9 (`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`); other
+  Unicode digits answered `500`, they now answer `422`.
+- `POST /api/jobs`: a zip whose file names Python cannot read, or which needs a zip version it
+  does not support, answers `400` "This file is not a zip archive." instead of `500`; a zip with a
+  file outside it (`../`, an absolute path) answers `400` at once instead of failing in the build.
+- `POST /api/samples/{sample_id}/build`: a sample whose build the service failed is built again,
+  as `POST /api/jobs` does for a capture.
+- The refusals of the request guard (`401`, `403`, `413`, `429`, `503`) carry the same security
+  headers as every other answer.
+
 ## [1.4.0] - 2026-12-03
 
 ### Added

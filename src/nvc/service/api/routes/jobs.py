@@ -126,9 +126,9 @@ def added_out(added: Added, response: Response) -> schemas.Job:
             bad_terms={
                 "type": "string_pattern_mismatch",
                 "loc": ["body", "terms"],
-                "msg": "String should match pattern '^\\d{4}-\\d{2}-\\d{2}$'",
+                "msg": "String should match pattern '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'",
                 "input": "yesterday",
-                "ctx": {"pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+                "ctx": {"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
             },
         ),
     },
@@ -145,7 +145,8 @@ def create_job(
     ),
     terms: str | None = Form(
         default=None,
-        pattern=r"^\d{4}-\d{2}-\d{2}$",
+        # [0-9], not \d: \d takes any Unicode digit, which the database refuses.
+        pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
         description=(
             "The version (date) of the capture terms the user accepted: own place or the "
             "owner's permission, no people, documents or screens in the frame. Kept with the "

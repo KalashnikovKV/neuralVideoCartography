@@ -118,19 +118,10 @@ class GuardMiddleware:
             await _reject(send, 403, "A request from another site was rejected.")
             return
         upload = scope["method"] == "POST" and scope["path"] == self.upload_path
-        if upload:
-            cookies = cookie_parser(headers.get("cookie", ""))
-            if not self._has_credentials(headers, cookies):
-                await _reject(send, 401, "Sign in to add a capture.")
-                return
-            if self.admit_upload is not None:
-                refusal = await self.admit_upload(headers.get("authorization"), cookies)
-                if refusal is not None:
-                    await _reject(send, *refusal)
-                    return
-            if self.uploads_in_progress >= self.max_concurrent_uploads:
-                await _reject(send, 503, UPLOADS_BUSY)
-                return
+        cookies = cookie_parser(headers.get("cookie", "")) if upload else {}
+        if upload and not self._has_credentials(headers, cookies):
+            await _reject(send, 401, "Sign in to add a capture.")
+            return
         limit, too_large = (
             (self.max_upload_bytes, self.upload_too_large)
             if upload
@@ -140,7 +131,31 @@ class GuardMiddleware:
         if declared is not None and declared.isdigit() and int(declared) > limit:
             await _reject(send, 413, too_large)
             return
+        if not upload:
+            await self._forward(scope, receive, send, limit, too_large)
+            return
+        # The refusals that cost nothing come before the admission, which counts against the
+        # uploads rate limit: a 413 or a 503 must not use up a phone's hourly uploads.
+        if self.uploads_in_progress >= self.max_concurrent_uploads:
+            await _reject(send, 503, UPLOADS_BUSY)
+            return
+        # The place is taken before the admission is awaited, so two uploads that arrive together
+        # cannot both see the last free place; a refused upload gives it back.
+        self.uploads_in_progress += 1
+        try:
+            if self.admit_upload is not None:
+                refusal = await self.admit_upload(headers.get("authorization"), cookies)
+                if refusal is not None:
+                    await _reject(send, *refusal)
+                    return
+            await self._forward(scope, receive, send, limit, too_large)
+        finally:
+            self.uploads_in_progress -= 1
 
+    async def _forward(
+        self, scope: Scope, receive: Receive, send: Send, limit: int, too_large: str
+    ) -> None:
+        """Hand the request to the app, counting the body as it arrives."""
         received = 0
         started = False
         rejected = False
@@ -166,15 +181,10 @@ class GuardMiddleware:
             started = started or message["type"] == "http.response.start"
             await send(message)
 
-        if upload:
-            self.uploads_in_progress += 1
         try:
             await self.app(scope, counted, tracked_send)
         except _BodyTooLarge:
             pass
-        finally:
-            if upload:
-                self.uploads_in_progress -= 1
 
     def _has_credentials(self, headers: dict[str, str], cookies: dict[str, str]) -> bool:
         """A device key or a session cookie is present; ``admit_upload`` checks that it is valid."""
