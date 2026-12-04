@@ -23,14 +23,13 @@ holds the Python pipeline that turns the capture into a game-engine map package 
 | Refined UX | [docs/ux/NVC-Maps-UX-Specification.pdf](docs/ux/NVC-Maps-UX-Specification.pdf) | |
 | Front-end | in [nvc-walk](https://github.com/KalashnikovKV/nvc-walk): `docs/frontend.md` | |
 
-The reviewer link sent with the submission opens a workspace of your own on the server, with four
-sample captures recorded with the phone app. Pick one and the service builds it as it builds a
+The reviewer link sent with the submission opens a workspace of your own on the server, with three
+sample captures made from one recording of the phone app. Pick one and the service builds it as it builds a
 phone's upload; no LiDAR phone is needed.
 
 | Sample | What it is | What the service does |
 | --- | --- | --- |
 | S1 · Pillow on a sofa | 30 s around a pillow, with LiDAR depth | Builds a map: report, walk, download |
-| S2 · Toy elephant on a sofa | 30 s around a toy elephant, with LiDAR depth | Builds a map |
 | N1 · Broken camera poses | S1 with poses for the first 2 s only | Refuses it: `bad_poses`, with the reason |
 | N2 · Damaged LiDAR depth | S1 with every depth frame cut to half its size | Refuses it: `bad_depth`, with the reason |
 
@@ -252,7 +251,7 @@ Rules aligned with the diploma spec:
 - `map.glb` carries the colours of the video per vertex (linear, as glTF requires), smooth normals and one matte material (metallic 0, roughness 0.9). Without a material, engines and browsers use the glTF default, which is fully metallic and renders the map dark.
 - **Safety square.** By default the build adds a 0.80 m white square at floor level under the zone and drops the outer rim of the map straight down onto it, so a character does not fall into the void. This geometry was not measured by the sensor. It is on by default (`safety_square` in `PipelineConfig`) and can be turned off per capture: `metadata.json` may carry `safety_square: false`, and the phone app has the setting Settings → Map → "Safety square".
 
-## Quality budgets (TZ §7, S1/S2 LiDAR)
+## Quality budgets (TZ §7, S1 LiDAR)
 
 | Check | Threshold |
 |-------|-----------|
@@ -262,7 +261,7 @@ Rules aligned with the diploma spec:
 | Method | `metric_depth_fusion` on success; never `placeholder` |
 | Reproducibility | Same method; triangle count within **15%** across two runs |
 
-Test cases (saved bundles for review without a LiDAR phone): **S1/S2** success, **N1/N2** fail, **S3** monocular optional. The four are the sample captures on the server (see *For reviewers*).
+Test cases (saved bundles for review without a LiDAR phone): **S1** success, **N1/N2** fail, **S3** monocular optional. The three are the sample captures on the server (see *For reviewers*). A sample S2 was removed on 4 December 2026: it held the same recording as S1 in another zip.
 
 ## Layout
 

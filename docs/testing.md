@@ -291,7 +291,7 @@ badge at the top of each README.
 | Finding | How it was found | Result |
 | --- | --- | --- |
 | A flaky service test | The test zips carried the current time in their entries, so the same capture could give different bytes | Fixed zip dates, commit `98c5360` in `neuralVideoCartography` (`bundle_bytes` in `tests/integration/test_service.py`) |
-| Pipeline changes shifting the output | A byte-for-byte comparison of the built map on three real captures (S1 and S2 build; N1 fails with `bad_poses`), run by hand on the developer machine | Refactors of the pipeline were checked against it. The baseline of `map.glb` was renewed on 2026-11-26, when the map got a matte material, normals and linear vertex colours; `collision.glb` and `bounds.json` did not change. The captures and baseline are not in the repository |
+| Pipeline changes shifting the output | A byte-for-byte comparison of the built map on the real captures S1 (builds) and N1 (fails with `bad_poses`), run by hand on the developer machine | Refactors of the pipeline were checked against it. The baseline of `map.glb` was renewed on 2026-11-26, when the map got a matte material, normals and linear vertex colours; `collision.glb` and `bounds.json` did not change. The captures and baseline are not in the repository |
 | The API reference drifting from the code | `test_the_committed_reference_is_what_the_code_generates` | The reference is regenerated with the code; the test fails otherwise |
 | The browser-built Rapier `.wasm` problem | Found first by hand in a real browser, not by any unit test | Led to the browser end-to-end test; re-introducing the bug makes `e2e/flows.e2e.ts` fail (checked) |
 
@@ -357,7 +357,7 @@ badge at the top of each README.
 | Limitation | Impact | Potential Solution |
 | --- | --- | --- |
 | Browser end-to-end tests use recorded service answers | A change on the service side reaches them only through the contract test | One run against the compose stack before a release |
-| The real-capture byte regression (S1, S2, N1) is a local check, not in the repository or CI | A pipeline change is checked only when the developer runs it; the captures are not versioned | Commit small captures or hashes of their output as a test fixture, one baseline per platform |
+| The real-capture byte regression (S1, N1) is a local check, not in the repository or CI | A pipeline change is checked only when the developer runs it; the captures are not versioned | Commit small captures or hashes of their output as a test fixture, one baseline per platform |
 | Linux and macOS produce different map bytes (floating point) | A byte baseline holds for one platform only | Keep one baseline per platform, or compare with a tolerance |
 | No mutation testing | A test that runs code but asserts little would not be noticed | mutmut on the service rules, Stryker on the web client |
 | No load or performance tests | Throughput and the memory use of parallel builds are not measured | A k6 script against the compose stack for the HTTP layer; a separate measurement of the build |

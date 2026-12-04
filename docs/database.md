@@ -324,7 +324,7 @@ reviewer; the workspace is removed after 7 days.
   - a capture without depth frames and one longer than the phone allows (31.2 s);
   - active, used, expired and replaced links; live and ended sessions;
   - open, overdue and done erasure requests.
-- **Real captures** — the reference captures S1, S2, N1, N2 are added with
+- **Real captures** — the reference captures S1, N1, N2 are added with
   `nvc-service add-reference <zip> --label S1` and built by the worker.
 
 ## 11. Running it
