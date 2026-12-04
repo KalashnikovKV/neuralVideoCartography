@@ -317,9 +317,9 @@ before a deploy.
   are artifacts. `nvc-walk` and `nvc-capture` write the same kind of summary from the JSON
   reports of vitest and jest.
 - **Coverage thresholds.** `neuralVideoCartography`: 70 % (`fail_under` in `pyproject.toml`);
-  275 tests, 88.1 %. `nvc-walk`: 100 % statements, branches, functions and lines
+  285 tests, 88.3 %. `nvc-walk`: 100 % statements, branches, functions and lines
   (`vite.config.ts`); 197 tests and 3 browser end-to-end tests, 100 %. `nvc-capture`: 70 %
-  statements, branches, functions and lines (`jest.config.js`); 268 tests, 98.3 % of lines
+  statements, branches, functions and lines (`jest.config.js`); 270 tests, 98.3 % of lines
   (figures as in `docs/testing.md`).
 - **Deploy errors.** `deploy` stops before anything is shipped if a tree is not committed or CI
   is not green. `set -euo pipefail` stops the script on any failing command. A failed
@@ -472,7 +472,7 @@ Directions 2 and 4 are covered, directions 1 and 3 partly.
 | 3.5 | Slack, Teams or Discord notifications about pipeline status | ❌ | None. GitHub e-mails the owner about failed runs; Alertmanager handles service alerts, not pipeline status |
 | **Direction 4: Quality gates** | | | |
 | 4.1 | SonarQube or SonarCloud analysis | ❌ | Not done, by choice |
-| 4.2 | Test coverage > 70 % | ✅ | Enforced in CI: backend `fail_under = 70` (`pyproject.toml`; measured 88.1 %), web 100 % (`vite.config.ts`; measured 100 %), phone 70 % (`jest.config.js`; measured 98.3 % of lines). Note: 70 % is "at least 70", not strictly above, for backend and phone |
+| 4.2 | Test coverage > 70 % | ✅ | Enforced in CI: backend `fail_under = 70` (`pyproject.toml`; measured 88.3 %), web 100 % (`vite.config.ts`; measured 100 %), phone 70 % (`jest.config.js`; measured 98.3 % of lines). Note: 70 % is "at least 70", not strictly above, for backend and phone |
 | 4.3 | Code smells, bugs, vulnerabilities | ⚠️ | ruff and ESLint for code problems, `pip-audit` and `npm audit` for vulnerabilities; no Sonar-style report. The phone app has no audit step |
 | 4.4 | PR rule: successful pipeline required | ❌ | No branch protection. `gh api repos/KalashnikovKV/<repo>/branches/main/protection` answers HTTP 403 "Upgrade to GitHub Pro or make this repository public" for all three repositories, so the feature is not available on this plan. The deploy script is the gate instead: it requires green CI |
 | 4.5 | PR rule: code review required | ❌ | Same reason. The project has one developer |
