@@ -80,6 +80,10 @@
     "safety_square": {
       "type": "boolean",
       "description": "When false, the map build omits the white square under the zone."
+    },
+    "invisible_walls": {
+      "type": "boolean",
+      "description": "When false, the collision mesh has no invisible walls on the edges of the zone."
     }
   }
 }

@@ -317,6 +317,41 @@ def zone_square_y(
     return lowest - float(gap_m)
 
 
+def zone_walls(
+    *,
+    center: np.ndarray,
+    size_m: float,
+    bottom_y: float,
+    top_y: float,
+) -> trimesh.Trimesh:
+    """Four vertical walls standing on the edges of the zone square, for the collision mesh only.
+
+    Every wall is two triangles facing into the zone and the same two facing out: an engine that
+    collides with front faces only (Godot by default) stops a character from either side.
+    """
+    half = float(size_m) / 2.0
+    cx = float(center[0])
+    cz = float(center[2])
+    corners = [
+        (cx - half, cz - half),
+        (cx + half, cz - half),
+        (cx + half, cz + half),
+        (cx - half, cz + half),
+    ]
+    vertices: list[list[float]] = []
+    faces: list[list[int]] = []
+    for (x0, z0), (x1, z1) in zip(corners, corners[1:] + corners[:1]):
+        base = len(vertices)
+        vertices += [[x0, bottom_y, z0], [x1, bottom_y, z1], [x1, top_y, z1], [x0, top_y, z0]]
+        faces += [[base, base + 1, base + 2], [base, base + 2, base + 3]]
+        faces += [[base, base + 2, base + 1], [base, base + 3, base + 2]]
+    return trimesh.Trimesh(
+        vertices=np.asarray(vertices, dtype=np.float64),
+        faces=np.asarray(faces, dtype=np.int64),
+        process=False,
+    )
+
+
 def append_zone_floor_square(
     mesh: trimesh.Trimesh,
     *,

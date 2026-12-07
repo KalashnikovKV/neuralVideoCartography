@@ -300,6 +300,20 @@ and crosses the zone edge to edge, but near one corner it finds no flat place to
 5 seconds. With the square all 27 pass. The visual mesh has 9,284 faces without the square and
 10,298 with it; the collision mesh 2,320 and 2,557.
 
+### What the build adds: invisible walls
+
+The collision mesh also gets four upright walls the sensor did not measure (`invisible_walls` in
+`PipelineConfig`, on by default; `_zone_walls` in `reconstruct/pipeline.py`, `zone_walls` in
+`reconstruct/meshing.py`). They stand on the edges of the same square the map is cut to and the
+safety square covers: the size is one value, `DEFAULT_ZONE_SIZE_M`, and the centre is the zone
+centre. They reach from the bottom of the map to `INVISIBLE_WALL_HEIGHT_M` (1 m) above its floor.
+The walls are only in `collision.glb`, so neither the browser nor a game engine draws them, but a
+character walking to the edge stops there instead of falling off. Every wall faces both ways, 16
+triangles in all, because Godot collides with front faces only by default. The collision budget
+of 25 % of the visual faces includes them: the surface is simplified to leave room for the
+walls. They can be turned off per capture: `metadata.json` may carry `invisible_walls: false`,
+and the phone app has the setting Settings → Map → "Invisible walls".
+
 ### Why a build fails
 
 A failed job keeps a reason code (`jobs.failure_code`); `failure_reasons` in

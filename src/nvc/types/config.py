@@ -50,6 +50,11 @@ class PipelineConfig(BaseModel):
         default=True,
         description="White square under the map. Turn off from the capture app.",
     )
+    invisible_walls: bool = Field(
+        default=True,
+        description="Invisible walls on the edges of the map zone, in collision.glb only, so a "
+        "character stops at the edge. Turn off from the capture app.",
+    )
     colour_from_frames: bool = Field(
         default=True,
         description="Colour the finished map again from the full-size video frames; "

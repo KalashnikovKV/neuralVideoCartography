@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-from nvc.constants import DEFAULT_ZONE_SIZE_M
+from nvc.constants import DEFAULT_ZONE_SIZE_M, INVISIBLE_WALL_HEIGHT_M
 from nvc.errors import NO_SURFACE, CaptureError
 from nvc.ingest.depth_bundle import (
     DepthBundleError,
@@ -30,6 +30,7 @@ from nvc.reconstruct.meshing import (
     scene_clip_y,
     smooth_above_floor,
     zone_square_y,
+    zone_walls,
 )
 from nvc.reconstruct.metric_fusion import fuse_metric_frames_to_mesh
 from nvc.reconstruct.monocular import estimate_depth_maps, fuse_frames_to_mesh
@@ -58,6 +59,9 @@ class ReconstructResult:
     # Centre of the map zone in capture coordinates: the configured one, or the one fusion
     # estimated without it; None when neither is known.
     zone_center_m: tuple[float, float, float] | None = None
+    # Invisible walls on the edges of the zone, in map coordinates, for the collision mesh only;
+    # None when they are off.
+    collision_walls: trimesh.Trimesh | None = None
 
 
 class ReconstructionError(CaptureError, RuntimeError):
@@ -91,7 +95,7 @@ def reconstruct_geometry(
         raise ReconstructionError(msg)
 
     try:
-        mesh, method, zone_center = _reconstruct_from_frames(
+        mesh, method, zone_center, walls = _reconstruct_from_frames(
             frames, config, poses_path, depth_index_path
         )
     except (
@@ -107,6 +111,9 @@ def reconstruct_geometry(
 
     offset = -np.asarray(mesh.centroid, dtype=np.float64)
     mesh = center_mesh(mesh)
+    if walls is not None:
+        walls = walls.copy()
+        walls.apply_translation(offset)
     return ReconstructResult(
         mesh=mesh,
         coverage=_estimate_coverage(ingest, len(frames.frames)),
@@ -116,6 +123,7 @@ def reconstruct_geometry(
         zone_center_m=None
         if zone_center is None
         else (float(zone_center[0]), float(zone_center[1]), float(zone_center[2])),
+        collision_walls=walls,
     )
 
 
@@ -128,7 +136,7 @@ def _reconstruct_from_frames(
     config: PipelineConfig,
     poses_path: Path | None,
     depth_index_path: Path | None,
-) -> tuple[trimesh.Trimesh, str, np.ndarray | None]:
+) -> tuple[trimesh.Trimesh, str, np.ndarray | None, trimesh.Trimesh | None]:
     if poses_path is None:
         msg = "Camera poses are required for depth fusion."
         raise PosesRequiredError(msg)
@@ -213,9 +221,11 @@ def _reconstruct_from_frames(
     before = len(mesh.faces)
     mesh = cap_straight_holes(mesh)
     _log(f"  straight hole caps: {before} -> {len(mesh.faces)} faces")
-    mesh = _lay_zone_floor(mesh, config, floor_y if floor_y is not None else clip_y, zone_center)
+    floor_level = floor_y if floor_y is not None else clip_y
+    mesh = _lay_zone_floor(mesh, config, floor_level, zone_center)
+    walls = _zone_walls(mesh, config, floor_level, zone_center)
     _log(f"[4/4] mesh: {len(mesh.vertices)} verts, {len(mesh.faces)} faces")
-    return mesh, method, zone_center
+    return mesh, method, zone_center, walls
 
 
 def _load_metric_depth(
@@ -277,17 +287,7 @@ def _lay_zone_floor(
         return mesh
     if floor_y is None:
         floor_y = float(mesh.bounds[0, 1])
-    if zone_center is not None:
-        center = zone_center
-    else:
-        bounds = mesh.bounds
-        center = np.array(
-            [
-                (bounds[0, 0] + bounds[1, 0]) / 2.0,
-                0.0,
-                (bounds[0, 2] + bounds[1, 2]) / 2.0,
-            ]
-        )
+    center = _zone_square_center(mesh, zone_center)
     size_m = DEFAULT_ZONE_SIZE_M
     square_y = zone_square_y(mesh, floor_y)
     before = len(mesh.faces)
@@ -301,6 +301,39 @@ def _lay_zone_floor(
         floor_y=floor_y,
         square_y=square_y,
     )
+
+
+def _zone_square_center(mesh: trimesh.Trimesh, zone_center: np.ndarray | None) -> np.ndarray:
+    """Centre of the zone square: the zone centre, or the middle of the map without one."""
+    if zone_center is not None:
+        return zone_center
+    bounds = mesh.bounds
+    return np.array([(bounds[0, 0] + bounds[1, 0]) / 2.0, 0.0, (bounds[0, 2] + bounds[1, 2]) / 2.0])
+
+
+def _zone_walls(
+    mesh: trimesh.Trimesh,
+    config: PipelineConfig,
+    floor_y: float | None,
+    zone_center: np.ndarray | None,
+) -> trimesh.Trimesh | None:
+    """Invisible walls on the edges of the same square the map is cut to and the safety square
+    covers, from the bottom of the map to INVISIBLE_WALL_HEIGHT_M above its floor."""
+    if len(mesh.faces) == 0 or not config.invisible_walls:
+        if not config.invisible_walls:
+            _log("  invisible walls off")
+        return None
+    if floor_y is None:
+        floor_y = float(mesh.bounds[0, 1])
+    size_m = DEFAULT_ZONE_SIZE_M
+    walls = zone_walls(
+        center=_zone_square_center(mesh, zone_center),
+        size_m=size_m,
+        bottom_y=float(mesh.bounds[0, 1]),
+        top_y=float(floor_y) + INVISIBLE_WALL_HEIGHT_M,
+    )
+    _log(f"  invisible walls on the {size_m:.2f} m square, {INVISIBLE_WALL_HEIGHT_M:.2f} m high")
+    return walls
 
 
 def _clip_to_map_zone(mesh: trimesh.Trimesh, zone_center: np.ndarray | None) -> trimesh.Trimesh:

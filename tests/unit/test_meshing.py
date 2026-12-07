@@ -13,6 +13,7 @@ from nvc.reconstruct.meshing import (
     pointcloud_to_mesh,
     scene_clip_y,
     smooth_above_floor,
+    zone_walls,
 )
 from nvc.reconstruct.visuals import set_vertex_colors, vertex_colors
 
@@ -283,3 +284,18 @@ def test_straight_cap_closes_a_hole_that_bends_around_the_object() -> None:
     open_edges = trimesh.grouping.group_rows(capped.edges_sorted, require_count=1)
     assert len(open_edges) == rim_edges
     assert capped.is_winding_consistent
+
+
+def test_invisible_walls_stand_on_the_edges_of_the_zone_and_stop_from_both_sides() -> None:
+    walls = zone_walls(center=np.array([0.1, 0.0, -0.2]), size_m=0.8, bottom_y=-0.05, top_y=1.0)
+
+    assert len(walls.faces) == 16
+    np.testing.assert_allclose(walls.bounds, [[-0.3, -0.05, -0.6], [0.5, 1.0, 0.2]], atol=1e-12)
+    # Every vertex is on an edge of the square, and every face is upright.
+    offsets = np.abs(walls.vertices[:, [0, 2]] - [0.1, -0.2])
+    assert np.allclose(offsets.max(axis=1), 0.4)
+    normals = walls.face_normals
+    assert np.allclose(normals[:, 1], 0.0)
+    # Each face has a twin facing the other way: front-face-only engines collide from both sides.
+    for normal in normals:
+        assert np.isclose(normals @ normal, -1.0).sum() >= 1

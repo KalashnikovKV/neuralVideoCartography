@@ -95,6 +95,7 @@ class CaptureMetadata(BaseModel):
     depth: DepthMetadata | None = None
     zone_anchor: ZoneAnchorMetadata | None = None
     safety_square: bool | None = None
+    invisible_walls: bool | None = None
 
     model_config = {"extra": "ignore"}
 
@@ -208,6 +209,15 @@ def tune_config_for_capture(
         updates["safety_square"] = metadata.safety_square
         if not metadata.safety_square:
             notes.append("safety square off")
+
+    if (
+        metadata is not None
+        and metadata.invisible_walls is not None
+        and config.invisible_walls == defaults.invisible_walls
+    ):
+        updates["invisible_walls"] = metadata.invisible_walls
+        if not metadata.invisible_walls:
+            notes.append("invisible walls off")
 
     if metadata is not None and metadata.zone_anchor is not None:
         anchor = metadata.zone_anchor

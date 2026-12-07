@@ -7,6 +7,9 @@ DEFAULT_ZONE_SIZE_M = 0.8
 # Edge of the cube the depth is fused in around the zone centre: the map reaches half of it
 # above the centre.
 TSDF_CUBE_SIZE_M = DEFAULT_ZONE_SIZE_M + 0.5
+# The invisible walls of the collision mesh stand on the edges of the zone square and reach this
+# far above its floor: higher than anything the map keeps.
+INVISIBLE_WALL_HEIGHT_M = 1.0
 
 CAPTURE_MODE_MAP_ZONE = "map_zone"
 

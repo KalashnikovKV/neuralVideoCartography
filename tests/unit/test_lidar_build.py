@@ -17,6 +17,7 @@ pytest.importorskip("open3d")  # reconstruct_geometry needs both, as the worker 
 import trimesh  # noqa: E402
 from synthetic_capture import BOX_MAX, SyntheticCapture, write_capture  # noqa: E402
 
+from nvc.constants import INVISIBLE_WALL_HEIGHT_M  # noqa: E402
 from nvc.ingest.frames import extract_keyframes  # noqa: E402
 from nvc.pipeline import build_map  # noqa: E402
 from nvc.platform.open3d import open3d_tsdf_usable  # noqa: E402
@@ -132,6 +133,39 @@ def test_the_zone_square_under_the_floor_can_be_left_out(
     # Nothing lies under the floor: the map is the box and the floor only.
     assert mesh.bounds[0, 1] == pytest.approx(floor_level(mesh), abs=0.005)
     assert mesh.extents[1] == pytest.approx(BOX_MAX[1], abs=TOLERANCE_M)
+
+
+def load_collision(artifact: MapArtifact) -> trimesh.Trimesh:
+    mesh = trimesh.load(artifact.collision_glb, force="mesh")
+    assert isinstance(mesh, trimesh.Trimesh)
+    return mesh
+
+
+def test_the_collision_mesh_has_invisible_walls_on_the_edges_of_the_zone(
+    capture: SyntheticCapture, tmp_path: Path
+) -> None:
+    artifact = build(capture, tmp_path / "package")
+    visual, collision = load_map(artifact), load_collision(artifact)
+    floor = floor_level(visual)
+
+    # The walls stand on the square the map is cut to and reach a metre above its floor...
+    assert collision.extents[[0, 2]] == pytest.approx([ZONE_M, ZONE_M], abs=0.005)
+    assert collision.bounds[1, 1] == pytest.approx(floor + INVISIBLE_WALL_HEIGHT_M, abs=0.02)
+    # ...from the bottom of the map, so nothing passes under them...
+    assert collision.bounds[0, 1] == pytest.approx(visual.bounds[0, 1], abs=0.005)
+    # ...and they are not drawn: the visual mesh is the scene only, within the package budgets.
+    assert visual.bounds[1, 1] == pytest.approx(floor + BOX_MAX[1], abs=TOLERANCE_M)
+    assert evaluate_package(artifact.output_dir).ok
+
+
+def test_the_invisible_walls_can_be_left_out(capture: SyntheticCapture, tmp_path: Path) -> None:
+    metadata = with_metadata(capture, "no-walls", invisible_walls=False)
+    artifact = build(capture, tmp_path / "package", metadata)
+
+    # Without walls the collision mesh ends where the scene ends.
+    assert load_collision(artifact).bounds[1, 1] == pytest.approx(
+        load_map(artifact).bounds[1, 1], abs=TOLERANCE_M
+    )
 
 
 def test_device_depth_that_does_not_fit_the_video_is_not_used(capture: SyntheticCapture) -> None:

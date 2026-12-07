@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 import trimesh
@@ -14,12 +15,22 @@ class SimplifyResult:
     collision_mesh: trimesh.Trimesh
 
 
-def simplify_mesh(mesh: trimesh.Trimesh, config: PipelineConfig) -> SimplifyResult:
-    """Reduce mesh complexity to a recognizable game-ready budget."""
+def simplify_mesh(
+    mesh: trimesh.Trimesh,
+    config: PipelineConfig,
+    walls: trimesh.Trimesh | None = None,
+) -> SimplifyResult:
+    """Reduce mesh complexity to a recognizable game-ready budget. ``walls`` (the invisible
+    walls of the zone) are added to the collision mesh only."""
     visual = _decimate_to_budget(mesh, config.max_triangles)
-    # Q3 compares collision with the visual mesh that was actually written.
+    # Q3 compares collision with the visual mesh that was actually written; the walls count in
+    # the collision budget, so the surface leaves room for them.
     collision_budget = max(int(len(visual.faces) * config.collision_triangle_ratio), 1)
-    collision = _decimate_to_budget(visual, collision_budget)
+    wall_faces = 0 if walls is None else len(walls.faces)
+    collision = _decimate_to_budget(visual, max(collision_budget - wall_faces, 1))
+    if walls is not None:
+        # Two meshes joined are a mesh; trimesh types the result as any geometry.
+        collision = cast(trimesh.Trimesh, trimesh.util.concatenate([collision, walls]))
     return SimplifyResult(visual_mesh=visual, collision_mesh=collision)
 
 

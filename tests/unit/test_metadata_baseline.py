@@ -153,3 +153,19 @@ def test_missing_safety_square_keeps_the_square_on() -> None:
     tuned, _notes = tune_config_for_capture(PipelineConfig(), metadata=CaptureMetadata())
 
     assert tuned.safety_square is True
+
+
+def test_capture_can_turn_the_invisible_walls_off() -> None:
+    tuned, notes = tune_config_for_capture(
+        PipelineConfig(),
+        metadata=CaptureMetadata(invisible_walls=False),
+    )
+
+    assert tuned.invisible_walls is False
+    assert "invisible walls off" in notes
+
+
+def test_missing_invisible_walls_keeps_them_on() -> None:
+    tuned, _notes = tune_config_for_capture(PipelineConfig(), metadata=CaptureMetadata())
+
+    assert tuned.invisible_walls is True
