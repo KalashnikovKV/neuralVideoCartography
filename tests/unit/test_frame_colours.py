@@ -32,6 +32,7 @@ from nvc.reconstruct.frame_colours import (  # noqa: E402
     _keep_best,
     colour_from_frames,
 )
+from nvc.reconstruct.visuals import set_vertex_colors  # noqa: E402
 
 MAGENTA = (255, 0, 255, 255)
 # mp4v at 320 × 240 bleeds colour a few pixels over an edge: vertices this close to the edge
@@ -61,7 +62,8 @@ def scene_mesh() -> trimesh.Trimesh:
     box.apply_translation((BOX_MAX + BOX_MIN) / 2.0)
     box = box.subdivide().subdivide().subdivide()
     mesh = trimesh.util.concatenate([floor, box])
-    mesh.visual.vertex_colors = np.tile(MAGENTA, (len(mesh.vertices), 1))  # type: ignore[union-attr]
+    assert isinstance(mesh, trimesh.Trimesh)
+    set_vertex_colors(mesh, np.tile(MAGENTA, (len(mesh.vertices), 1)))
     return mesh
 
 
