@@ -15,7 +15,7 @@ import numpy as np
 import trimesh
 from skimage.measure import marching_cubes
 
-from nvc.constants import DEFAULT_ZONE_SIZE_M
+from nvc.constants import DEFAULT_ZONE_SIZE_M, TSDF_CUBE_SIZE_M
 from nvc.reconstruct.fusion import MetricDepthFrames, forward_z_sign, prepare_metric_frame
 from nvc.reconstruct.visuals import set_vertex_colors
 
@@ -89,7 +89,8 @@ def _volume_grid(
 ) -> tuple[np.ndarray, tuple[int, int, int]]:
     half = DEFAULT_ZONE_SIZE_M / 2.0 + trunc
     y0 = float(center[1]) - 0.15
-    y1 = float(center[1]) + 0.40
+    # As high as the Open3D cube: a map taller than that would be cut flat on top.
+    y1 = float(center[1]) + TSDF_CUBE_SIZE_M / 2.0
     origin = np.array([float(center[0]) - half, y0, float(center[2]) - half])
     shape = (
         int(np.ceil((2.0 * half) / voxel)) + 1,

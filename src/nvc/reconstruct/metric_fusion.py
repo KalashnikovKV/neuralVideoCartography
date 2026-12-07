@@ -11,7 +11,7 @@ from collections.abc import Iterator
 import numpy as np
 import trimesh
 
-from nvc.constants import DEFAULT_ZONE_SIZE_M
+from nvc.constants import DEFAULT_ZONE_SIZE_M, TSDF_CUBE_SIZE_M
 from nvc.ingest.frames import FrameBatch
 from nvc.platform.open3d import open3d_tsdf_usable
 from nvc.reconstruct.fusion import (
@@ -103,7 +103,7 @@ def _fuse_metric_frames_open3d(
     positions = np.array([pose[:3, 3] for pose in poses], dtype=np.float64)
 
     if zone_center is not None:
-        cube_length = DEFAULT_ZONE_SIZE_M + 0.5
+        cube_length = TSDF_CUBE_SIZE_M
         origin = zone_center - cube_length * 0.5
         origin[1] = min(float(origin[1]), float(positions[:, 1].min()) - 0.15)
     else:

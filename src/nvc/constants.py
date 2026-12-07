@@ -4,6 +4,9 @@ from __future__ import annotations
 
 # Horizontal map footprint (meters).
 DEFAULT_ZONE_SIZE_M = 0.8
+# Edge of the cube the depth is fused in around the zone centre: the map reaches half of it
+# above the centre.
+TSDF_CUBE_SIZE_M = DEFAULT_ZONE_SIZE_M + 0.5
 
 CAPTURE_MODE_MAP_ZONE = "map_zone"
 
