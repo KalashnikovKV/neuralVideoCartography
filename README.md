@@ -199,6 +199,7 @@ Useful flags:
 
 - `--no-autotune` — skip capture-aware tuning from metadata / poses
 - `--no-metric-depth` — force monocular even if LiDAR frames exist (config override)
+- `--no-frame-colours` — keep the colours of the depth fusion instead of colouring the map from the frames
 
 Poses: [schemas/poses.schema.json](schemas/poses.schema.json)  
 Metadata: [src/nvc/schemas/metadata.schema.json](src/nvc/schemas/metadata.schema.json)
@@ -240,6 +241,7 @@ bundle (video, poses, metadata, LiDAR depth)
   → mesh (fusion + marching cubes)
   → clean + simplify visual / collision
   → safety square (on by default)
+  → vertex colours again from the full-size frames
   → map.glb, collision.glb, manifest.json, bounds.json, report.json
 ```
 
@@ -249,6 +251,7 @@ Rules aligned with the diploma spec:
 - Reconstruction failure → **`fail`**; never substitute a placeholder room.
 - Export in **sensor meters**. The mesh is centered; the manifest records `centered` and `geometry_scale` 1.0. Gameplay character scale is chosen by the importer, not by this pipeline.
 - `map.glb` carries the colours of the video per vertex (linear, as glTF requires), smooth normals and one matte material (metallic 0, roughness 0.9). Without a material, engines and browsers use the glTF default, which is fully metallic and renders the map dark.
+- **Colours from the full-size frames.** Depth fusion colours the surface from frames shrunk to the depth size (256 × 192), every frame counting the same, so a fine pattern is lost. After simplification every vertex takes its colour again from the full-size video: of the frames that see it (in the frame, facing the camera, not blocked by the map itself), the four best, close, frontal and sharp, averaged with those weights. A frame whose colour of the vertex is far from the median of the others is left out first (a shoe at the edge of the frame, a strap the fusion lost). A vertex no frame sees keeps the fusion colour; the geometry does not change. Off with `colour_from_frames` in `PipelineConfig` or `--no-frame-colours`.
 - **Safety square.** By default the build adds a 0.80 m white square at floor level under the zone and drops the outer rim of the map straight down onto it, so a character does not fall into the void. This geometry was not measured by the sensor. It is on by default (`safety_square` in `PipelineConfig`) and can be turned off per capture: `metadata.json` may carry `safety_square: false`, and the phone app has the setting Settings → Map → "Safety square".
 
 ## Quality budgets (TZ §7, S1 LiDAR)
@@ -270,7 +273,7 @@ src/nvc/
 ├── constants.py   # zone size, capture mode, autotune defaults
 ├── platform/      # optional-import and Open3D capability guards
 ├── ingest/        # video, frames, metadata, poses
-├── reconstruct/   # depth, fusion (metric, monocular), TSDF, zone crop, meshing, hole capping
+├── reconstruct/   # depth, fusion (metric, monocular), TSDF, zone crop, meshing, hole capping, frame colours
 ├── simplify/      # visual + collision budgets
 ├── export/        # five-file package writers, capture photo
 ├── schemas/

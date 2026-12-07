@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from nvc.export.writer import export_artifact
@@ -9,8 +10,9 @@ from nvc.ingest.metadata import (
     tune_config_for_capture,
 )
 from nvc.ingest.video import ingest_video
+from nvc.reconstruct.frame_colours import colour_from_frames
 from nvc.reconstruct.pipeline import reconstruct_geometry
-from nvc.simplify.mesh import simplify_mesh
+from nvc.simplify.mesh import SimplifyResult, simplify_mesh
 from nvc.types.artifact import MapArtifact
 from nvc.types.config import PipelineConfig, PipelineInput
 
@@ -66,6 +68,13 @@ def build_map(
         )
         pipeline_input = pipeline_input.model_copy(update={"config": recorded})
 
+    warnings = list(reconstructed.warnings)
+    simplified, colour_warning = _colour_from_frames(
+        pipeline_input, simplified, reconstructed.capture_offset_m
+    )
+    if colour_warning is not None:
+        warnings.append(colour_warning)
+
     return export_artifact(
         output_dir=Path(output_dir),
         pipeline_input=pipeline_input,
@@ -73,6 +82,41 @@ def build_map(
         coverage=reconstructed.coverage,
         frame_count=ingest.frame_count,
         reconstruction_method=reconstructed.method,
-        reconstruction_warnings=reconstructed.warnings,
+        reconstruction_warnings=warnings,
         capture_offset_m=reconstructed.capture_offset_m,
     )
+
+
+def _colour_from_frames(
+    pipeline_input: PipelineInput,
+    simplified: SimplifyResult,
+    capture_offset_m: tuple[float, float, float],
+) -> tuple[SimplifyResult, str | None]:
+    """The visual mesh coloured again from the full-size frames. When that fails, the map
+    keeps the colours of the depth fusion and the report says why."""
+    config = pipeline_input.config
+    if not config.colour_from_frames:
+        return simplified, None
+    try:
+        coloured = colour_from_frames(
+            simplified.visual_mesh,
+            video=pipeline_input.video,
+            poses=pipeline_input.poses,
+            metadata=pipeline_input.metadata,
+            capture_offset_m=capture_offset_m,
+            max_pose_gap_sec=config.max_pose_timestamp_gap_sec,
+        )
+    except Exception as exc:  # noqa: BLE001 - the colours of the fusion still paint the map
+        print(f"colours from frames skipped: {exc}", flush=True)
+        return simplified, (
+            f"The colours could not be taken from the video frames ({exc}); "
+            "the map keeps the colours of the depth fusion."
+        )
+    if coloured is None:
+        return simplified, None
+    print(
+        f"  colours from {coloured.frame_count} frames: "
+        f"{coloured.coloured_share:.0%} of the vertices",
+        flush=True,
+    )
+    return replace(simplified, visual_mesh=coloured.mesh), None

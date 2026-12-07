@@ -92,8 +92,15 @@ def _child_env() -> dict[str, str]:
 
     The child decodes an uploaded video and parses uploaded JSON; it needs neither the
     database address with its password nor anything else the service is configured with.
+
+    Two malloc arenas: glibc gives every thread that allocates its own arena and reserves
+    64 MB of address space for each, up to eight per core. The ray casting and the fusion run
+    on a thread per core, so on a machine with many cores the reservations alone filled the
+    memory limit of the build, and FFmpeg could no longer start the threads it decodes with.
     """
-    return {key: value for key, value in os.environ.items() if not key.startswith("NVC_")}
+    env = {key: value for key, value in os.environ.items() if not key.startswith("NVC_")}
+    env.setdefault("MALLOC_ARENA_MAX", "2")
+    return env
 
 
 def _log_output(output: bytes | str | None) -> None:

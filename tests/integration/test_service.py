@@ -1172,6 +1172,8 @@ def test_the_build_gets_no_service_settings(monkeypatch: pytest.MonkeyPatch) -> 
     env = worker._child_env()
     assert "NVC_DATABASE_URL" not in env
     assert env["PATH"] == "/usr/bin"
+    # Address space a thread reserves stays within the memory limit of the build.
+    assert env["MALLOC_ARENA_MAX"] == "2"
 
 
 def test_build_job_writes_the_capture_photo_after_the_package(

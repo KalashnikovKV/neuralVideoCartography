@@ -6,6 +6,9 @@ app. Every depth frame is ray-cast from the camera's pose, so the depth, the pos
 agree to the millimetre, like on a LiDAR iPhone: what the pipeline builds can be checked against
 the scene. Conventions are ARKit's: Y up, the camera looks along its -Z, depth is along the
 camera's view axis in metres, little-endian float32.
+
+The video is noise, or with ``painted`` the scene in known colours: the floor a checkerboard
+of 5 cm red and blue cells, the box green.
 """
 
 from __future__ import annotations
@@ -27,6 +30,9 @@ DEPTH_SIZE = (256, 192)  # the size of ARKit scene depth
 FIELD_OF_VIEW_DEG = 60.0
 ORBIT_RADIUS_M = 0.5
 ORBIT_HEIGHT_M = 0.45
+FLOOR_CELL_M = 0.05
+FLOOR_COLOURS = ((220, 50, 50), (50, 50, 220))  # RGB of the even and the odd cells
+BOX_COLOUR = (50, 200, 50)
 
 
 @dataclass(frozen=True)
@@ -55,8 +61,34 @@ def camera_to_world(angle: float) -> np.ndarray:
     return pose
 
 
+def floor_colour(x: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """RGB of the floor at (x, z): the checkerboard."""
+    odd = (np.floor(x / FLOOR_CELL_M) + np.floor(z / FLOOR_CELL_M)) % 2 == 1
+    return np.where(odd[..., None], FLOOR_COLOURS[1], FLOOR_COLOURS[0]).astype(np.uint8)
+
+
+def render_colour(pose: np.ndarray, width: int, height: int) -> np.ndarray:
+    """RGB per pixel of the painted scene, black where nothing is hit."""
+    depth, directions = _cast(pose, width, height)
+    hit_box = depth[1] < depth[0]
+    distance = np.where(hit_box, depth[1], depth[0])
+    points = pose[:3, 3] + directions * np.where(np.isfinite(distance), distance, 0.0)[..., None]
+    image = floor_colour(points[..., 0], points[..., 2])
+    image[hit_box & np.isfinite(depth[1])] = BOX_COLOUR
+    image[~np.isfinite(distance)] = 0
+    return image
+
+
 def render_depth(pose: np.ndarray, width: int, height: int) -> np.ndarray:
     """Depth along the view axis to the floor or the box, per pixel; 0 where nothing is hit."""
+    (floor, box), _ = _cast(pose, width, height)
+    depth = np.minimum(floor, box)
+    return np.where(np.isfinite(depth), depth, 0.0).astype("<f4")
+
+
+def _cast(pose: np.ndarray, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+    """Depth to the floor and to the box per pixel (inf where missed), and the ray of every
+    pixel in world axes, scaled so that the depth along it is the distance along the view."""
     focal = _focal(width)
     u, v = np.meshgrid(np.arange(width) + 0.5, np.arange(height) + 0.5)
     # A ray per pixel in camera axes, scaled so that its forward component is 1: the distance
@@ -72,11 +104,10 @@ def render_depth(pose: np.ndarray, width: int, height: int) -> np.ndarray:
     enter = np.minimum(near, far).max(axis=-1)
     leave = np.maximum(near, far).min(axis=-1)
     box = np.where((enter <= leave) & (enter > 0), enter, np.inf)
-    depth = np.minimum(floor, box)
-    return np.where(np.isfinite(depth), depth, 0.0).astype("<f4")
+    return np.stack([floor, box]), directions
 
 
-def write_capture(folder: Path) -> SyntheticCapture:
+def write_capture(folder: Path, *, painted: bool = False) -> SyntheticCapture:
     """video.mp4, poses.json, metadata.json and depth/ in ``folder``, as the app writes them."""
     import cv2
 
@@ -89,8 +120,12 @@ def write_capture(folder: Path) -> SyntheticCapture:
     video = folder / "video.mp4"
     writer = cv2.VideoWriter(str(video), cv2.VideoWriter.fourcc(*"mp4v"), FPS, VIDEO_SIZE)
     noise = np.random.default_rng(7)
-    for _ in times:
-        writer.write(noise.integers(60, 200, (VIDEO_SIZE[1], VIDEO_SIZE[0], 3), dtype=np.uint8))
+    for pose in poses:
+        if painted:
+            writer.write(np.ascontiguousarray(render_colour(pose, *VIDEO_SIZE)[:, :, ::-1]))
+        else:
+            noise_frame = noise.integers(60, 200, (VIDEO_SIZE[1], VIDEO_SIZE[0], 3), dtype=np.uint8)
+            writer.write(noise_frame)
     writer.release()
 
     depth_width, depth_height = DEPTH_SIZE

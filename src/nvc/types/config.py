@@ -50,6 +50,11 @@ class PipelineConfig(BaseModel):
         default=True,
         description="White square under the map. Turn off from the capture app.",
     )
+    colour_from_frames: bool = Field(
+        default=True,
+        description="Colour the finished map again from the full-size video frames; "
+        "off, it keeps the colours of the depth fusion.",
+    )
 
 
 class PipelineInput(BaseModel):

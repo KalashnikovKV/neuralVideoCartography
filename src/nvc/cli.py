@@ -67,6 +67,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Minimum LiDAR confidence to keep a sample (0=low, 1=medium, 2=high)",
     )
     build.add_argument(
+        "--no-frame-colours",
+        action="store_true",
+        help="Keep the colours of the depth fusion instead of colouring the map from the frames",
+    )
+    build.add_argument(
         "--no-autotune",
         action="store_true",
         help="Skip capture-aware config tuning from metadata and poses",
@@ -101,6 +106,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
         config_kwargs["use_metric_depth"] = False
     if args.depth_confidence_min is not None:
         config_kwargs["depth_confidence_min"] = args.depth_confidence_min
+    if args.no_frame_colours:
+        config_kwargs["colour_from_frames"] = False
     config = PipelineConfig(**config_kwargs)
 
     try:

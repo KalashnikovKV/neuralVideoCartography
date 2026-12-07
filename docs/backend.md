@@ -51,7 +51,9 @@ set up). Every part is its own container
 **Positive:**
 
 - The API stays responsive during builds; a build that crashes or runs out of memory fails its
-  job, not the service. The child process gets no database settings.
+  job, not the service. The child process gets no database settings, and runs with two malloc
+  arenas: one arena per thread would reserve 64 MB of address space each and, on a machine with
+  many cores, fill the memory limit before the build used it.
 - Routes contain no SQL, no rules and no transactions: a rule changes in `domain/`, a query in
   `repositories/`; the domain services open the units of work.
 - The OpenAPI document is generated from the code; the browser client generates its types from it.
@@ -191,7 +193,7 @@ sequenceDiagram
 | Reconciliation          | Queued jobs without a message (broker was down) are published again when the queue is empty           |
 | Cache-aside, versioned  | Job lists cached per owner; any change bumps the owner's version instead of hunting keys to delete     |
 | Graceful degradation    | Redis down: reads go to the database, rate limits are counted per process; broker down: jobs wait     |
-| Process isolation       | Each build in a child process with `RLIMIT_AS` (set by the child before the pipeline loads), a timeout and a clean environment |
+| Process isolation       | Each build in a child process with `RLIMIT_AS` (set by the child before the pipeline loads), a timeout and a clean environment (`MALLOC_ARENA_MAX=2`) |
 
 ### API
 
