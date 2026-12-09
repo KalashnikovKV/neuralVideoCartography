@@ -12,7 +12,14 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import update  # noqa: E402
-from test_service import bundle_bytes, device, run_queued, upload  # noqa: E402
+from test_service import (  # noqa: E402
+    QUALITY_OK,
+    bundle_bytes,
+    device,
+    fake_package,
+    run_queued,
+    upload,
+)
 
 from nvc.service.api import SESSION_COOKIE, create_app  # noqa: E402
 from nvc.service.api.routes.web import web_router  # noqa: E402
@@ -64,6 +71,70 @@ def test_an_erasure_request_by_e_mail_deletes_the_job_with_its_files(
         main(["erasure-run", request[1]])
     assert refused.value.code == 2
     assert "was done" in capsys.readouterr().err
+
+
+def test_the_service_team_deletes_a_map_with_its_capture_and_package(
+    client: TestClient,
+    settings: Settings,
+    cli,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import nvc.quality
+
+    def builder(_: object, out: Path) -> builds.BuildOutcome:
+        fake_package(out)
+        return builds.BuildOutcome()
+
+    monkeypatch.setattr(nvc.quality, "evaluate_package", lambda _: QUALITY_OK)
+    phone = device(client)
+    built = upload(client, bundle_bytes(), phone).json()["id"]
+    assert run_queued(settings, builder) == "success"
+    queued = upload(client, bundle_bytes(salt="queued"), phone).json()["id"]
+    objects = settings.storage_dir / "objects"
+    package = objects / "packages" / built
+    files = [path for path in package.rglob("*") if path.is_file()]
+    assert files
+
+    printed = cli("delete-map", built, queued).splitlines()
+    assert printed == [
+        f"{built}: deleted with its capture, {len(files) + 1} files",
+        f"{queued}: deleted with its capture, 1 files",
+    ]
+    assert not package.exists()
+    assert not (objects / "captures" / f"{built}.zip").exists()
+    assert not (objects / "captures" / f"{queued}.zip").exists()
+    assert client.get("/api/jobs", headers=phone).json() == []
+
+    # Refused, and nothing of it deleted: a map being built, a sample of the reviewers without
+    # --reference, a map that is not there. The others in the same call still go.
+    building = upload(client, bundle_bytes(salt="building"), phone).json()["id"]
+    with connect(settings.database_url).begin() as conn:
+        conn.execute(
+            update(jobs).where(jobs.c.id == building).values(status="running", started_at=now())
+        )
+    sample_zip = settings.storage_dir / "S1.zip"
+    sample_zip.write_bytes(bundle_bytes(salt="sample"))
+    sample = cli("add-reference", str(sample_zip), "--label", "S1").strip()
+    gone = upload(client, bundle_bytes(salt="gone"), phone).json()["id"]
+    capsys.readouterr()
+    assert main(["delete-map", building, sample, "job_000000000000", gone]) == 1
+    answer = capsys.readouterr()
+    assert answer.out == f"{gone}: deleted with its capture, 1 files\n"
+    assert answer.err.splitlines() == [
+        f"{building}: being built; delete it when the build ends",
+        f"{sample}: a sample map of the reviewers; add --reference to delete it",
+        "job_000000000000: no such map",
+    ]
+    assert (objects / "captures" / f"{building}.zip").is_file()
+    assert (objects / "captures" / f"{sample}.zip").is_file()
+    listed = [job["id"] for job in client.get("/api/jobs", headers=phone).json()]
+    assert listed == [building]
+
+    assert (
+        cli("delete-map", "--reference", sample) == f"{sample}: deleted with its capture, 1 files\n"
+    )
+    assert not (objects / "captures" / f"{sample}.zip").exists()
 
 
 def test_purge_deletes_what_was_not_opened_for_the_retention_period(

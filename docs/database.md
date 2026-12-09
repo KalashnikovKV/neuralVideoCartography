@@ -161,7 +161,7 @@ Data types follow the meaning: `uuid` for owners, `bigint` identity for internal
 | Worker takes a job | RabbitMQ delivers the job id; `UPDATE jobs SET status = 'running' … WHERE id = … AND status = 'queued' RETURNING …` claims it. A job still marked `running` is taken again only when the broker redelivers it and its start is older than the stale limit |
 | Success | Insert metrics, warnings, check results and file rows, set the status to `success`. A reader never sees a successful job without its files |
 | Over budget | Insert check results and set the status to `fail` with `over_budget` |
-| Purge, erasure, a phone deletes a map | The function deletes rows and returns the file keys; the files are deleted after commit, so a failure can leave a stray file but never a row without its file. `delete_phone_job` locks the jobs of the capture first, so the worker cannot take one while it is deleted, and a job the worker took first is refused |
+| Purge, erasure, a phone or the team deletes a map | The function deletes rows and returns the file keys; the files are deleted after commit, so a failure can leave a stray file but never a row without its file. `delete_phone_job` and `nvc-service delete-map` lock the jobs of the capture first, so the worker cannot take one while it is deleted, and a job the worker took first is refused |
 | Computer connected | The browser's request locks its pairing (`FOR UPDATE`); if approved, the pairing is deleted and a `pair` link and a session are inserted. A second request finds nothing, so the session is handed out once |
 
 **Triggers.** `jobs_check_status` allows only the job life cycle: a new job is `queued`;
@@ -260,6 +260,12 @@ nvc-service erasure-add --email user@example.com --job job_1a2b3c4d5e6f
 nvc-service erasure-run 4        # deletes the capture and its files, marks the request done
 nvc-service erasure-list         # masked e-mails, due dates and states
 ```
+
+The service team can also delete a map without the phone, for example a test map or one a user
+asked to remove: `nvc-service delete-map <job_id> …` takes the ids from the map links
+(`/maps/<job_id>`), deletes each job with its capture and files through `delete_captures`,
+whoever sent it, and says what became of each. It refuses a map being built and a sample map of
+the reviewers unless `--reference` is given.
 
 `app_read` has no access to the table, only to `erasure_requests_masked`, where the e-mail is
 masked by `mask_email`. `app_write` sees the full address because the team has to answer it.

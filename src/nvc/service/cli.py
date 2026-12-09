@@ -1,15 +1,17 @@
 """``nvc-service``: run the API or the worker, and the service team's commands.
 
-There is no admin panel; migrations, links, reference jobs, retention and erasure requests
-are handled here.
+There is no admin panel; migrations, links, reference jobs, retention, erasure requests and
+deleting a map on request are handled here.
 """
 
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
 from nvc.checksum import sha256_file
@@ -51,6 +53,13 @@ def main(argv: list[str] | None = None) -> int:
     reference.add_argument("--label", required=True, help="Short name, e.g. 'S1 · Desk corner'")
     reference.add_argument("--note", help="What it shows and what to expect, for the reviewer")
     commands.add_parser("purge", help="Delete captures not opened for the retention period")
+    delete = commands.add_parser(
+        "delete-map", help="Delete maps with their captures and files, whoever sent them"
+    )
+    delete.add_argument("job_ids", nargs="+", metavar="job_id", help="As in /maps/<job_id>")
+    delete.add_argument(
+        "--reference", action="store_true", help="Also delete sample maps of the reviewers"
+    )
     commands.add_parser("migrate", help="Migrate the schema and load reference data (schema owner)")
     commands.add_parser("schema-sql", help="Print the DDL of all migrations (db/schema.sql)")
     commands.add_parser("data-dictionary", help="Print the data dictionary of the live database")
@@ -205,6 +214,13 @@ def main(argv: list[str] | None = None) -> int:
         print(job_id)
         return 0
 
+    if args.command == "delete-map":
+        gone, refused = _delete_maps(engine, store, args.job_ids, samples=args.reference)
+        if gone:
+            # Whose maps they were does not matter here: every list is read again.
+            JobLists(cache_for(settings.redis_url)).changed_everywhere()
+        return 1 if refused else 0
+
     if args.command in ("purge", "erasure-run"):
         from nvc.service.domain.retention import erase_request, purge_expired
 
@@ -221,6 +237,32 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     return 1
+
+
+def _delete_maps(
+    engine: Engine, store: LocalStore, job_ids: list[str], *, samples: bool
+) -> tuple[int, int]:
+    """Deletes the maps one by one and says what became of each: (deleted, refused)."""
+    from nvc.service.domain.retention import delete_map
+    from nvc.service.repositories.retention import BeingBuilt, SampleMap
+
+    gone = refused = 0
+    for job_id in job_ids:
+        try:
+            deleted = delete_map(engine, store, job_id, samples=samples)
+        except SampleMap:
+            problem = "a sample map of the reviewers; add --reference to delete it"
+        except BeingBuilt:
+            problem = "being built; delete it when the build ends"
+        else:
+            if deleted.captures:
+                print(f"{job_id}: deleted with its capture, {deleted.files} files")
+                gone += 1
+                continue
+            problem = "no such map"
+        print(f"{job_id}: {problem}", file=sys.stderr)
+        refused += 1
+    return gone, refused
 
 
 if __name__ == "__main__":

@@ -65,13 +65,13 @@ pytest --cov --cov-report=term --cov-report=html           # HTML report: htmlco
 Without the three test containers the service tests are skipped locally (in CI they fail on
 purpose, so a missing container cannot pass unnoticed).
 
-303 tests: `tests/unit/` (pipeline and pure logic, with a whole LiDAR build of a synthetic
+304 tests: `tests/unit/` (pipeline and pure logic, with a whole LiDAR build of a synthetic
 capture, 145), `tests/integration/` (the service against real PostgreSQL, Redis and RabbitMQ, the
-API through FastAPI, 139) and `tests/contract/` (the OpenAPI document equals the code, 19); about 88 % of
+API through FastAPI, 140) and `tests/contract/` (the OpenAPI document equals the code, 19); about 88 % of
 `src/nvc` covered, the build fails below 70 %.
 Every CI run keeps `reports/junit.xml`, `reports/coverage.xml` and the HTML report
 `reports/htmlcov/` in the `service-<commit>` artifact and writes the counts to the run summary.
-The web client (205 tests, 100 %, plus 3 end-to-end tests in a real browser) and the phone app (278 tests, 98 %) run theirs in their own CI.
+The web client (212 tests, 100 %, plus 3 end-to-end tests in a real browser) and the phone app (278 tests, 98 %) run theirs in their own CI.
 
 
 ## Service (API + worker)
@@ -95,6 +95,7 @@ docker compose exec api nvc-service test-link     # issue / replace the reviewer
 docker compose exec api nvc-service add-reference /data/S1.zip --label "S1 · Pillow on a sofa" --note "What the reviewer should expect"
 docker compose exec api nvc-service login-link    # one-time browser link for the service team
 docker compose exec api nvc-service purge         # at once; the worker also runs it daily: captures not opened for 90 days, reviewer workspaces after 7, expired sessions and spent links, pairings expired over 10 minutes, and stray uploads older than 24 hours
+docker compose exec api nvc-service delete-map job_1a2b3c4d5e6f   # a map with its capture and files, whoever sent it (not one being built; --reference for a sample map)
 ```
 
 The API hands each new job to the worker through RabbitMQ (queue `builds`); Redis caches

@@ -57,6 +57,22 @@ def erase_request(engine: Engine, store: LocalStore, request_id: int) -> Deleted
     return _delete(engine, store, lambda retention: retention.erase(request_id))
 
 
+def delete_map(engine: Engine, store: LocalStore, job_id: str, *, samples: bool = False) -> Deleted:
+    """A map the service team names, whoever sent it: the job, its capture and every file,
+    as when its phone deletes it. No captures deleted when there is no such map.
+
+    Raises SampleMap for a sample capture of the reviewers unless ``samples``, and BeingBuilt
+    while the map is being built.
+    """
+    deleted = _delete(
+        engine, store, lambda retention: retention.delete_job(job_id, samples=samples)
+    )
+    if deleted.captures:
+        # The rows name the files; their folder goes too, as when the phone deletes the map.
+        store.delete_prefix(f"packages/{job_id}")
+    return deleted
+
+
 def _delete(
     engine: Engine, store: LocalStore, select_rows: Callable[[Retention], list[Any]]
 ) -> Deleted:
