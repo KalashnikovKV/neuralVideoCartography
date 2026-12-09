@@ -7,10 +7,10 @@ document describes the tests as they are on disk. Numbers were measured on 2026-
 
 | Repository | Tests | Coverage | Threshold that fails the build | Tool |
 | --- | --- | --- | --- | --- |
-| `neuralVideoCartography` | 292 | about 88 % of `src/nvc` | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
-| `nvc-walk` | 200 (197 Vitest + 3 browser end-to-end) | 100 % statements, branches, functions, lines | 100 % (`vite.config.ts`) | Vitest, React Testing Library, jsdom; Playwright |
-| `nvc-capture` | 276 | 98.3 % lines, 91.5 % branches | 70 % (`jest.config.js`) | jest-expo, React Native Testing Library, fast-check |
-| Total | 768 | | | |
+| `neuralVideoCartography` | 303 | about 88 % of `src/nvc` | 70 % (`fail_under` in `pyproject.toml`) | pytest, pytest-cov |
+| `nvc-walk` | 208 (205 Vitest + 3 browser end-to-end) | 100 % statements, branches, functions, lines | 100 % (`vite.config.ts`) | Vitest, React Testing Library, jsdom; Playwright |
+| `nvc-capture` | 278 | 98.3 % lines, 91.5 % branches | 70 % (`jest.config.js`) | jest-expo, React Native Testing Library, fast-check |
+| Total | 789 | | | |
 
 ## Architecture Decision Record
 
@@ -76,7 +76,7 @@ CI on every push and pull request:
 **Positive:**
 
 - The tests found real defects (see Implementation Details, section "What the tests found").
-- A refactor of the pipeline can be checked: 292 tests, among them a whole LiDAR build of a
+- A refactor of the pipeline can be checked: 303 tests, among them a whole LiDAR build of a
   synthetic capture, plus the byte comparison on real captures made on the developer machine.
 - A change of the API without a new reference fails in CI.
 - The database roles, triggers, views and migrations (down and up again) are tested on the
@@ -98,18 +98,18 @@ CI on every push and pull request:
 
 ### The test pyramid per repository
 
-Counts come from the runners (292, 197 + 3 end-to-end, and 276 in total). The per-file counts below come from
+Counts come from the runners (303, 205 + 3 end-to-end, and 278 in total). The per-file counts below come from
 reading the test files; a file that uses `parametrize` or `it.each` runs more cases than it
 declares, so the per-kind rows may differ from the totals by that expansion. Where this
 happens the row says so.
 
-**neuralVideoCartography (pytest, 292 tests):**
+**neuralVideoCartography (pytest, 303 tests):**
 
 | Kind | Count | Files | What it checks |
 | --- | --- | --- | --- |
 | Integration: API, auth, database, queue, cache (`tests/integration/`) | 139 | `test_service.py` 66, `test_operations.py` 20, `test_worker_builds.py` 19, `test_database.py` 14, `test_storage_uploads.py` 11, `test_cli_and_web.py` 8, `test_api_examples.py` 1 | Endpoints through `TestClient` with real PostgreSQL; device key, session cookie, phone-only 403, owner isolation 404; upload limits; worker success, failure, timeout, stale-job retry; RabbitMQ publish, acknowledge and redelivery; Redis cache and shared rate limit; migrations down and up, roles, privilege matrix, status trigger, purge, erasure, a phone deleting its map (only its own, not while it is built, with every file); the team's commands (erasure by e-mail, purge, login and test links); the web client never served from outside its folder |
 | Contract (`tests/contract/`) | 19 | `test_api_docs.py` | OpenAPI document equals the code; every operation names who may call it; examples validate against the models (parametrised). Redocly lint runs in CI as the job `API document` |
-| Unit and pipeline (`tests/unit/`) | 134 | `test_lidar_build.py`, `test_meshing.py`, `test_tsdf.py`, `test_fusion.py`, `test_zone_crop.py`, `test_quality_criteria.py`, `test_metadata.py`, `test_metadata_baseline.py`, `test_depth_bundle.py`, `test_depth_inpaint.py`, `test_floater_cleanup.py`, `test_gap_bridge.py`, `test_simplify_mesh.py`, `test_center_mesh.py`, `test_unification.py`, `test_frames.py`, `test_poses.py`, `test_capture_frame.py`, `test_capture_errors.py`, `test_export_writer.py`, `test_pipeline.py`, `test_cli_extended.py`, `test_platform_baseline.py` | Each step of the capture-to-map pipeline on small synthetic data; the whole LiDAR build of a synthetic capture of a known scene (a box on a floor, depth ray-cast from ARKit poses) with both TSDF paths, checked against the scene; quality rules; refusal of broken captures with a named reason; the command line |
+| Unit and pipeline (`tests/unit/`) | 145 | `test_lidar_build.py`, `test_frame_colours.py`, `test_meshing.py`, `test_tsdf.py`, `test_fusion.py`, `test_zone_crop.py`, `test_quality_criteria.py`, `test_metadata.py`, `test_metadata_baseline.py`, `test_depth_bundle.py`, `test_depth_inpaint.py`, `test_floater_cleanup.py`, `test_gap_bridge.py`, `test_simplify_mesh.py`, `test_center_mesh.py`, `test_unification.py`, `test_frames.py`, `test_poses.py`, `test_capture_frame.py`, `test_capture_errors.py`, `test_export_writer.py`, `test_pipeline.py`, `test_cli_extended.py`, `test_platform_baseline.py` | Each step of the capture-to-map pipeline on small synthetic data; the whole LiDAR build of a synthetic capture of a known scene (a box on a floor, depth ray-cast from ARKit poses) with both TSDF paths, checked against the scene; the colours of the map taken from a painted synthetic video (a checkerboard floor, a green box); the invisible walls (their geometry, the collision budget, a build with and without them); quality rules; refusal of broken captures with a named reason; the command line |
 | End-to-end | 0 through the service in the suite | | The pipeline runs end to end in `test_lidar_build.py`; the service flows are scripted, see below |
 | Property-based, snapshot, mutation, load | 0 | | Not used in this repository |
 
@@ -118,37 +118,38 @@ Tests that use the real Redis and RabbitMQ containers: `test_redis_keeps_answers
 `test_published_jobs_reach_a_worker_once_acknowledged` in `tests/integration/test_operations.py`. All
 tests that use the `client` or `database_url` fixture use the real PostgreSQL.
 
-**nvc-walk (Vitest, 197 tests):** 172 `it(` declarations in 34 test files, the rest come from
-`it.each`.
+**nvc-walk (Vitest, 205 tests):** 180 `it(` declarations in 34 test files; the other 25 are the
+cases of one `it.each`, the grid of `physics.test.ts`.
 
 | Kind | Declared | Files | What it checks |
 | --- | --- | --- | --- |
-| UI: screens | 45 | `__tests__/screens/` (`SignIn`, `Maps`, `Map`, `Walk`, `Privacy`, `JobList`, `JobOutcome`, `StatusFilter`) | Whole screens rendered in jsdom with a router and a query client: sign-in by code and by QR, list, filter, open a map, walk with the keys and with the stick of a touch screen |
-| UI: components and navigation | 23 | `__tests__/components/` 17, `__tests__/navigation/` 6 | Shared components, the job gate, routes, redirects |
-| Data and hooks (unit) | 58 | `__tests__/data/*.test.ts(x)`, `data/hooks/hooks.test.tsx` | The API client against a fetch double (errors, 401, network failure), pairing, job polling, capture bundle reading, the walk check |
-| 3D scene | 31 | `__tests__/data/scene/` | Walk scene, keyboard, touch stick, mesh conversion, camera, map surface; the stick walks the character on the real physics, and a first frame stamped before the scene existed does not throw it through the map |
-| Integration with real physics | 3 | `__tests__/data/scene/physics.test.ts` | The character stands everywhere on the 80 cm zone and crosses it edge to edge, on `__tests__/fixtures/collision.glb`, a real collision mesh from the pipeline, with the real Rapier engine |
+| UI: screens | 46 | `__tests__/screens/` (`SignIn`, `Maps`, `Map`, `Walk`, `Privacy`, `JobList`, `JobOutcome`, `StatusFilter`) | Whole screens rendered in jsdom with a router and a query client: sign-in by code and by QR, list, filter, open a map, walk with the keys and with the stick of a touch screen |
+| UI: components and navigation | 25 | `__tests__/components/` 19, `__tests__/navigation/` 6 | Shared components, the job gate, routes, redirects |
+| Data and hooks (unit) | 59 | `__tests__/data/*.test.ts(x)`, `data/hooks/hooks.test.tsx` | The API client against a fetch double (errors, 401, network failure), pairing, job polling, capture bundle reading, the walk check |
+| 3D scene | 35 | `__tests__/data/scene/` | Walk scene, keyboard, touch stick, mesh conversion, camera, map surface; the stick walks the character on the real physics, and a first frame stamped before the scene existed does not throw it through the map |
+| Integration with real physics | 4 | `__tests__/data/scene/physics.test.ts` | The character stands everywhere on the 80 cm zone and crosses it edge to edge, stops at the invisible walls on the edges instead of falling off, on `__tests__/fixtures/collision.glb`, a real collision mesh from the pipeline, with the real Rapier engine |
 | Utilities | 15 | `__tests__/utils/` | Formatting, zip reading, logger, page reload, clock hook, finger-or-mouse hook |
 | End-to-end in a real browser | 3 | `e2e/flows.e2e.ts` (Playwright, CI job `Browser e2e`) | A reviewer builds a sample map, opens the report and walks it: the physics `.wasm` loads from the build, WebGL draws, the character stands on a real pipeline mesh. The sign-in page shows the QR code and the code. On a phone-sized screen with touch, the stick in the corner of the map follows a real touch |
 
-The 3 physics tests are also counted in the 3D scene row.
+The 4 physics tests are also counted in the 3D scene row.
 
-**nvc-capture (jest-expo, 276 tests):** 49 test files; the rows count the `it(` declarations by
+**nvc-capture (jest-expo, 278 tests):** 51 test files; the rows count the `it(` declarations by
 kind, and `it.each` adds the rest.
 
 | Kind | Declared | Files | What it checks |
 | --- | --- | --- | --- |
-| UI: screens | 27 | `__tests__/screens/` (`ScanScreen`, `ConnectScreen`, `MapsScreen`, `SettingsScreen`, `PrivacyScreen`) | Screens rendered with Testing Library for React Native |
-| UI: components | 39 | `__tests__/components/` | Buttons, tab bar, capture controls, overlay, cards, result sheet, error boundary, onboarding, capture terms, splash |
-| Data, hooks and logic (unit) | 155 | `__tests__/data/` | Capture zone rules, poses, pairing codes, API client (21 tests), export, records, captures found on disk, onboarding, hooks of the scan, maps and session screens |
+| UI: screens | 28 | `__tests__/screens/` (`ScanScreen`, `ConnectScreen`, `MapsScreen`, `SettingsScreen`, `PrivacyScreen`) | Screens rendered with Testing Library for React Native |
+| UI: components | 37 | `__tests__/components/` | Buttons, tab bar, capture controls, overlay with the legend of the coverage dots, cards, result sheet, error boundary, onboarding, capture terms, splash |
+| Data, hooks and logic (unit) | 158 | `__tests__/data/` | Capture zone rules, poses, pairing codes, the map options (safety square, invisible walls), API client (21 tests), export, records, captures found on disk, onboarding, hooks of the scan, maps and session screens |
 | Integration | 3 | `__tests__/data/capturePipeline.integration.test.ts` | Finish a recording, write the files into an in-memory file store, read them back |
 | End-to-end (inside the app, native module replaced) | 2 | `__tests__/screens/scanJourney.e2e.test.tsx` | The scan journey: screen, recording, result, export, with a test double for the ARKit module and the file system |
 | Property-based | 4 | `__tests__/data/captureZone.property.test.ts` (fast-check) | For any pose track the zone metrics are finite and inside physical bounds, and the validator never throws |
 | Snapshot | 1 | `__tests__/components/ErrorBoundary.test.tsx` and `__snapshots__/ErrorBoundary.test.tsx.snap` | The fallback screen |
-| Utilities and resources | 14 | `__tests__/utils/`, `__tests__/res/`, `__tests__/navigation/` | Safe paths, constants, locale strings, navigation root |
+| Utilities and resources | 15 | `__tests__/utils/`, `__tests__/res/`, `__tests__/navigation/` | Safe paths, constants, locale strings, navigation root |
 
-The three counts add up to a little over 268 because the 3 integration, 2 end-to-end, 4
-property-based and 1 snapshot tests are also inside the other rows of their directories.
+The rows by directory declare 238 tests, and `it.each` adds the rest of the 278. The 3
+integration, 2 end-to-end, 4 property-based and 1 snapshot tests are also inside the other rows
+of their directories.
 
 **Scripted end-to-end flows (not part of any CI run):**
 
@@ -168,7 +169,7 @@ neuralVideoCartography/
 ├── tests/
 │   ├── conftest.py            # fixtures: PostgreSQL, Redis, RabbitMQ, settings, TestClient
 │   ├── fixtures/metadata/     # four capture metadata files (JSON)
-│   ├── unit/                  # pipeline and pure logic, no services: 23 files, 134 tests
+│   ├── unit/                  # pipeline and pure logic, no services: 24 files, 145 tests
 │   ├── integration/           # the service on real PostgreSQL, Redis and RabbitMQ: 7 files, 139 tests
 │   │   └── helpers.py         # MemoryCache, next_queued (shared test doubles)
 │   └── contract/              # the API document equals the code: test_api_docs.py, 19 tests

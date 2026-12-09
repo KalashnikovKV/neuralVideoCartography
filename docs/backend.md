@@ -57,7 +57,7 @@ set up). Every part is its own container
 - Routes contain no SQL, no rules and no transactions: a rule changes in `domain/`, a query in
   `repositories/`; the domain services open the units of work.
 - The OpenAPI document is generated from the code; the browser client generates its types from it.
-- Tests run against a real PostgreSQL with the real roles, triggers and views (292 tests,
+- Tests run against a real PostgreSQL with the real roles, triggers and views (303 tests,
   about 88 % coverage).
 
 **Negative:**
@@ -282,6 +282,19 @@ opened before 2026-12-05 (`PLAIN_SESSIONS_BEFORE` in `api/context.py`); signing 
 {"time": "2026-11-18T09:57:51.625Z", "level": "info", "logger": "nvc.worker", "message": "job_b1d067db422e success in 8 s", "job_id": "job_b1d067db422e", "status": "success", "duration_ms": 8012}
 ```
 
+### What the build does to colours: the full-size frames
+
+Depth fusion colours the surface from frames shrunk to the depth size (256 × 192), every frame
+counting the same, so a fine pattern smears. After the simplification every vertex of the visual
+mesh takes its colour again from the full-size video (`reconstruct/frame_colours.py`;
+`colour_from_frames` in `PipelineConfig`, on by default): of the frames that see it, inside the
+frame, facing the camera and not blocked by the map itself (Open3D ray casting), the four best,
+close, frontal and sharp, are averaged. A frame whose colour of the vertex is far from the median
+of the others is left out first: a shoe at the edge of the frame, a strap the fusion lost. A vertex
+no frame sees keeps the fusion colour, and the geometry does not change. On a 20 s capture the
+step adds about 100 MB of peak memory and a few seconds; it is why the build runs with two malloc
+arenas (see the Consequences above).
+
 ### What the build adds: the safety square
 
 By default the build adds geometry the sensor did not measure (`safety_square` in
@@ -298,7 +311,7 @@ square off the build also succeeds, the collision mesh covers 99.6 % of the 80 �
 engine) passes 26 of its 27 checks: the character falls through at none of the 25 grid points
 and crosses the zone edge to edge, but near one corner it finds no flat place to stand for
 5 seconds. With the square all 27 pass. The visual mesh has 9,284 faces without the square and
-10,298 with it; the collision mesh 2,320 and 2,557.
+10,298 with it; the collision mesh 2,320 and 2,557 (2,573 since the invisible walls below).
 
 ### What the build adds: invisible walls
 
@@ -383,7 +396,7 @@ commands run in the repository root.
 | 7   | Global error handling                         | ✅     | `api/errors.py` for domain errors, `logs.RequestContext` for the rest                                    | `curl -i $SITE/api/jobs`: 401 with JSON `{"detail": …}`; test `test_an_unexpected_error_is_a_json_500_with_the_request_id`                                                                                                                     |
 | 8   | Structured logging                            | ✅     | JSON lines with request id or job id (`logs.py`)                                                         | `curl -sI $SITE/api/health` shows `x-request-id`; locally `docker compose logs api` prints one JSON line per request; tests `test_every_answer_carries_a_request_id_and_one_log_line`, `test_log_lines_are_json_with_the_job_and_extra_fields` |
 | 9   | Production deployment, reachable from outside | ✅     | Azure VM, https://nvc-maps.polandcentral.cloudapp.azure.com, Let's Encrypt; `deploy/azure/server.sh`     | `curl $SITE/api/health` returns `{"status":"ok"}`; the reviewer link from the submission e-mail opens the whole flow                                                                                                                           |
-| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 292 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` about 88 %, fails under 70 % (CI)             | GitHub Actions → the latest CI run → job Test: the run summary shows the passed count, and the log says "Required test coverage of 70.0% reached"; locally README, _Tests and coverage_                                                                                                                    |
+| 10  | Unit tests, coverage ≥ 70 %                   | ✅     | 303 tests on real PostgreSQL, Redis and RabbitMQ; `pytest --cov` about 88 %, fails under 70 % (CI)             | GitHub Actions → the latest CI run → job Test: the run summary shows the passed count, and the log says "Required test coverage of 70.0% reached"; locally README, _Tests and coverage_                                                                                                                    |
 | 11  | No paid libraries                             | ✅     | All dependencies are open source                                                                         | Dependencies in `pyproject.toml`                                                                                                                                                                                                               |
 | 12  | No vulnerable packages                        | ✅     | `pip-audit` clean in CI on the exact versions of `constraints.txt`, the ones the image installs                          | CI step _Audit dependencies_; locally `pip-audit`                                                                                                                                                                                              |
 | 13  | Version control                               | ✅     | Git history on GitHub                                                                                    | `git log` or the commit list on GitHub                                                                                                                                                                                                         |

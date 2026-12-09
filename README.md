@@ -65,13 +65,13 @@ pytest --cov --cov-report=term --cov-report=html           # HTML report: htmlco
 Without the three test containers the service tests are skipped locally (in CI they fail on
 purpose, so a missing container cannot pass unnoticed).
 
-292 tests: `tests/unit/` (pipeline and pure logic, with a whole LiDAR build of a synthetic
-capture, 134), `tests/integration/` (the service against real PostgreSQL, Redis and RabbitMQ, the
+303 tests: `tests/unit/` (pipeline and pure logic, with a whole LiDAR build of a synthetic
+capture, 145), `tests/integration/` (the service against real PostgreSQL, Redis and RabbitMQ, the
 API through FastAPI, 139) and `tests/contract/` (the OpenAPI document equals the code, 19); about 88 % of
 `src/nvc` covered, the build fails below 70 %.
 Every CI run keeps `reports/junit.xml`, `reports/coverage.xml` and the HTML report
 `reports/htmlcov/` in the `service-<commit>` artifact and writes the counts to the run summary.
-The web client (197 tests, 100 %, plus 3 end-to-end tests in a real browser) and the phone app (276 tests, 98 %) run theirs in their own CI.
+The web client (205 tests, 100 %, plus 3 end-to-end tests in a real browser) and the phone app (278 tests, 98 %) run theirs in their own CI.
 
 
 ## Service (API + worker)
