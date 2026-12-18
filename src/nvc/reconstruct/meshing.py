@@ -391,6 +391,36 @@ def append_zone_floor_square(
     return paved
 
 
+def whiten_zone_square(mesh: trimesh.Trimesh, *, min_area_m2: float = 0.01) -> trimesh.Trimesh:
+    """The safety square white again, on corners of its own.
+
+    The square is laid with four white vertices, but the simplification welds them to the rim
+    dropped down onto it, and the colours from the frames paint every vertex a camera sees, the
+    corners of the square among them. Its triangles (the large level ones on the lowest plane of
+    the map) get their own white vertices back; the faces, their order and the other colours
+    stay as they are.
+    """
+    colors = vertex_colors(mesh)
+    if colors is None or len(mesh.faces) == 0:
+        return mesh
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.faces, dtype=np.int64)
+    corners = vertices[faces]
+    on_bottom = np.all(np.abs(corners[:, :, 1] - float(vertices[:, 1].min())) < 1e-4, axis=1)
+    level = np.abs(np.asarray(mesh.face_normals)[:, 1]) > 0.999
+    square = np.flatnonzero(on_bottom & level & (np.asarray(mesh.area_faces) >= min_area_m2))
+    if len(square) == 0:
+        return mesh
+    own = corners[square].reshape(-1, 3)
+    faces = faces.copy()
+    faces[square] = np.arange(len(vertices), len(vertices) + len(own)).reshape(-1, 3)
+    white = np.tile(np.array([255, 255, 255, 255], dtype=colors.dtype), (len(own), 1))
+    whitened = trimesh.Trimesh(vertices=np.vstack([vertices, own]), faces=faces, process=False)
+    set_vertex_colors(whitened, np.vstack([colors[:, :4], white]))
+    whitened.remove_unreferenced_vertices()
+    return whitened
+
+
 def _marching_cubes_mesh(
     points: np.ndarray,
     colors: np.ndarray,

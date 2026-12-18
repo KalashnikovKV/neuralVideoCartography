@@ -13,6 +13,7 @@ from nvc.reconstruct.meshing import (
     pointcloud_to_mesh,
     scene_clip_y,
     smooth_above_floor,
+    whiten_zone_square,
     zone_walls,
 )
 from nvc.reconstruct.visuals import set_vertex_colors, vertex_colors
@@ -153,6 +154,19 @@ def test_zone_floor_square_matches_the_capture_zone_and_sits_under_the_floor() -
     assert float(paved.face_normals[-1, 1]) > 0.5
     colors = vertex_colors(paved)
     assert colors is not None and np.all(colors[-4:, :3] == 255)
+
+    # The colours from the frames paint every vertex a camera sees, the corners of the square
+    # among them: the square gets corners of its own and its white back, the rest keeps its paint.
+    painted = trimesh.Trimesh(vertices=paved.vertices, faces=paved.faces, process=False)
+    sofa = np.array([180, 70, 60, 255], dtype=np.uint8)
+    set_vertex_colors(painted, np.tile(sofa, (len(painted.vertices), 1)))
+    whitened = whiten_zone_square(painted)
+    after = vertex_colors(whitened)
+    assert after is not None
+    assert len(whitened.faces) == len(paved.faces)
+    assert np.all(after[whitened.faces[-2:]][..., :3] == 255)
+    assert np.all(after[whitened.faces[:-2]][..., :3] == sofa[:3])
+    assert float(whitened.face_normals[-1, 1]) > 0.5
 
 
 def test_safety_square_off_leaves_the_mesh_alone() -> None:

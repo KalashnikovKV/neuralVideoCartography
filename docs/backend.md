@@ -301,7 +301,9 @@ By default the build adds geometry the sensor did not measure (`safety_square` i
 `PipelineConfig`, on by default; `_lay_zone_floor` in `reconstruct/pipeline.py`). It is a 0.80 m
 square at floor level under the zone, and the outer rim of the map is dropped straight down onto
 it (`fill_gap_above_square` in `reconstruct/hole_capping.py`). The square closes the map from
-below, so a character does not fall into the void. It can be turned off per capture:
+below, so a character does not fall into the void. Its two triangles keep four white corners of
+their own (`whiten_zone_square` in `reconstruct/meshing.py`, after the colours from the frames):
+otherwise the frames paint the corners a camera sees. It can be turned off per capture:
 `metadata.json` may carry `safety_square: false`, and the phone app has the setting Settings →
 Map → "Safety square". With it off the map is only what the sensor saw.
 

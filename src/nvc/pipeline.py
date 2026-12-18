@@ -11,6 +11,7 @@ from nvc.ingest.metadata import (
 )
 from nvc.ingest.video import ingest_video
 from nvc.reconstruct.frame_colours import colour_from_frames
+from nvc.reconstruct.meshing import whiten_zone_square
 from nvc.reconstruct.pipeline import reconstruct_geometry
 from nvc.simplify.mesh import SimplifyResult, simplify_mesh
 from nvc.types.artifact import MapArtifact
@@ -76,6 +77,9 @@ def build_map(
     )
     if colour_warning is not None:
         warnings.append(colour_warning)
+    if pipeline_input.config.safety_square:
+        # The frames painted the corners of the square too; it is white by its definition.
+        simplified = replace(simplified, visual_mesh=whiten_zone_square(simplified.visual_mesh))
 
     return export_artifact(
         output_dir=Path(output_dir),
