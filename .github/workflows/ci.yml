@@ -93,7 +93,11 @@ jobs:
           pyright
       - name: Audit dependencies
         # Known advisories in anything installed fail the build (the package itself is skipped).
-        run: pip-audit --skip-editable --progress-spinner off
+        # Ignored until Pillow releases the fix (13.0.0 is the latest, fix merged in Pillow#10641):
+        # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940), a crash in ImageMath integer divide and modulo.
+        # Our code does not import Pillow or call ImageMath. When a fixed Pillow is out, raise
+        # its line in constraints.txt and the floors in pyproject.toml, then drop this flag.
+        run: pip-audit --skip-editable --progress-spinner off --ignore-vuln GHSA-rr9w-vmjp-9cg9
       - name: Pytest with coverage
         # Fails below 70 % of the package (fail_under in pyproject.toml). The tests include
         # the check that docs/api/reference is what the code generates.
